@@ -85,6 +85,22 @@ function splitInlineFontFamily(family: string | undefined): {
   }
 }
 
+/** Horizontal alignment of an AutoCAD MText tab stop. */
+type TabStopAlign = 'left' | 'right' | 'center'
+
+/**
+ * Resolved tab stop in drawing units, measured from the MText box left edge
+ * (same absolute X space as `leftMargin + hOffset` before alignment shift).
+ */
+interface ResolvedTabStop {
+  position: number
+  align: TabStopAlign
+}
+
+/** Matches parser tab strings such as `"r4"` / `"c2.5"`. */
+const TAB_STOP_STRING_RE =
+  /^([rc])([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)$/i
+
 /**
  * Options for formatting MText.
  */
@@ -327,6 +343,11 @@ export class MTextProcessor {
   /** Current paragraph right margin in drawing units. */
   private _currentRightMargin: number = 0
   /**
+   * Custom paragraph tab stops from `\pt…` / `paragraph.tabs`.
+   * Empty means AutoCAD default stops at 4, 8, 12, … × initial text height.
+   */
+  private _tabStops: ResolvedTabStop[] = []
+  /**
    * When true, {@link processChar} will not soft-wrap even if the pen is past the
    * defined width. Used for Latin/ASCII word tokens (AutoCAD does not hyphenate
    * them) and for a short Latin run that AutoCAD keeps on the current line with
@@ -406,6 +427,7 @@ export class MTextProcessor {
     this._currentIndent = 0
     this._currentLeftMargin = 0
     this._currentRightMargin = 0
+    this._tabStops = []
     this.initLineParams()
   }
 
@@ -935,6 +957,220 @@ export class MTextProcessor {
   }
 
   /**
+   * Converts parser `paragraph.tabs` values into absolute drawing-unit stops.
+   *
+   * Left stops are plain numbers; right/center are `"rN"` / `"cN"`. Positions are
+   * factors of the initial text height (same scale as indent/left/right).
+   */
+  private parseParagraphTabs(
+    tabs: Array<number | string> | undefined
+  ): ResolvedTabStop[] {
+    if (!tabs || tabs.length === 0) return []
+    const height = this.defaultFontSize
+    const stops: ResolvedTabStop[] = []
+    for (const tab of tabs) {
+      if (typeof tab === 'number' && Number.isFinite(tab)) {
+        stops.push({ position: tab * height, align: 'left' })
+        continue
+      }
+      if (typeof tab !== 'string') continue
+      const match = tab.match(TAB_STOP_STRING_RE)
+      if (!match) continue
+      const value = parseFloat(match[2])
+      if (!Number.isFinite(value)) continue
+      stops.push({
+        position: value * height,
+        align: match[1].toLowerCase() === 'r' ? 'right' : 'center'
+      })
+    }
+    stops.sort((a, b) => a.position - b.position)
+    return stops
+  }
+
+  /**
+   * Applies custom tab stops from a paragraph snapshot.
+   * An empty `tabs` array clears custom stops and restores AutoCAD defaults.
+   */
+  private applyParagraphTabs(
+    paragraph: ChangedProperties['changes']['paragraph']
+  ) {
+    if (!paragraph || !('tabs' in paragraph)) return
+    this._tabStops = this.parseParagraphTabs(
+      paragraph.tabs as Array<number | string> | undefined
+    )
+  }
+
+  /**
+   * Absolute pen X from the MText box left edge (before alignment translation).
+   */
+  private absolutePenX(): number {
+    return this._currentLeftMargin + this._hOffset
+  }
+
+  /**
+   * Finds the next tab stop strictly past the current absolute pen position.
+   *
+   * With no custom stops, uses defaults at 4k × height. Past the last custom
+   * stop, continues with the last inter-stop gap (or 4 × height when only one
+   * custom stop exists).
+   */
+  private resolveNextTabStop(absolutePen: number): ResolvedTabStop {
+    const height = this.defaultFontSize
+    const defaultInterval = 4 * height
+
+    if (this._tabStops.length === 0) {
+      const n = Math.floor(absolutePen / defaultInterval) + 1
+      return { position: Math.max(n, 1) * defaultInterval, align: 'left' }
+    }
+
+    for (const stop of this._tabStops) {
+      if (stop.position > absolutePen) {
+        return stop
+      }
+    }
+
+    const last = this._tabStops[this._tabStops.length - 1]
+    const gap =
+      this._tabStops.length >= 2
+        ? last.position - this._tabStops[this._tabStops.length - 2].position
+        : defaultInterval
+    const safeGap = gap > 0 ? gap : defaultInterval
+    const steps = Math.floor((absolutePen - last.position) / safeGap) + 1
+    return {
+      position: last.position + steps * safeGap,
+      align: 'left'
+    }
+  }
+
+  /**
+   * Measures the drawing-unit width of characters that belong to the current
+   * tab field (from `fromIndex` until the next tab, paragraph break, or end).
+   *
+   * Temporarily applies inline style changes (`\W`, `\H`, `\f`, …) so right /
+   * center tabs match the width that `processChar` will actually advance, then
+   * restores layout style so the following render pass starts from the same
+   * state as before the look-ahead.
+   */
+  private measureTabSegmentWidth(
+    tokens: MTextToken[],
+    fromIndex: number
+  ): number {
+    const savedContext = this._currentContext.clone()
+    const savedStack = this._contextStack.map(ctx => ctx.clone())
+    const savedLeftMargin = this._currentLeftMargin
+    const savedRightMargin = this._currentRightMargin
+    const savedIndent = this._currentIndent
+    const savedTabStops = this._tabStops.slice()
+    const savedHOffset = this._hOffset
+    const savedAlign = this._currentHorizontalAlignment
+
+    let width = 0
+    try {
+      for (let i = fromIndex; i < tokens.length; i++) {
+        const token = tokens[i]
+        if (
+          token.type === TokenType.TABULATOR ||
+          token.type === TokenType.NEW_PARAGRAPH ||
+          token.type === TokenType.NEW_COLUMN ||
+          token.type === TokenType.WRAP_AT_DIMLINE
+        ) {
+          break
+        }
+        if (token.type === TokenType.PROPERTIES_CHANGED) {
+          const item = token.data as ChangedProperties
+          if (item.command === undefined) {
+            while (this._contextStack.length > item.depth) {
+              this._currentContext = this._contextStack.pop()!
+            }
+            this.processFormat(item)
+          } else {
+            while (this._contextStack.length < item.depth) {
+              this._contextStack.push(this._currentContext.clone())
+            }
+            this.processFormat(item)
+          }
+          continue
+        }
+        if (token.type === TokenType.WORD) {
+          width += this.measureTokenTextWidth(token.data)
+        } else if (
+          token.type === TokenType.SPACE ||
+          token.type === TokenType.NBSP
+        ) {
+          width += this.currentBlankAdvance
+        } else if (token.type === TokenType.STACK) {
+          const [numerator, denominator] = token.data as string[]
+          width += Math.max(
+            this.measureTokenTextWidth(numerator ?? ''),
+            this.measureTokenTextWidth(denominator ?? '')
+          )
+        } else if (token.type === TokenType.PERCENT_SYMBOL) {
+          // Approximate with a single glyph cell; percent expansion is rare in tab fields.
+          width += this.currentBlankAdvance
+        }
+      }
+    } finally {
+      this._currentContext = savedContext
+      this._contextStack = savedStack
+      this._currentLeftMargin = savedLeftMargin
+      this._currentRightMargin = savedRightMargin
+      this._currentIndent = savedIndent
+      this._tabStops = savedTabStops
+      this._hOffset = savedHOffset
+      this._currentHorizontalAlignment = savedAlign
+    }
+    return width
+  }
+
+  /**
+   * Width of a word token payload (string or string array) at the current style.
+   * Uses the same advance as {@link processChar} (`layoutAdvance ?? shape.width`).
+   */
+  private measureTokenTextWidth(data: unknown): number {
+    const parts = Array.isArray(data)
+      ? data.filter((part): part is string => typeof part === 'string')
+      : typeof data === 'string'
+        ? [data]
+        : []
+    let width = 0
+    for (const part of parts) {
+      for (const char of part) {
+        const resolved = this.resolveCharShape(char)
+        if (!resolved?.shape) {
+          width += this.currentBlankAdvance
+          continue
+        }
+        const advance = resolved.layoutAdvance ?? resolved.shape.width
+        width += this.penAdvance(advance)
+      }
+    }
+    return width
+  }
+
+  /**
+   * Advances the horizontal pen to the next tab stop.
+   *
+   * Left tabs jump the pen to the stop. Right/center tabs measure the following
+   * field and align its trailing/center edge to the stop.
+   */
+  private processTabulator(tokens: MTextToken[], tokenIndex: number) {
+    const absolutePen = this.absolutePenX()
+    const stop = this.resolveNextTabStop(absolutePen)
+    let targetAbsolute = stop.position
+
+    if (stop.align === 'right' || stop.align === 'center') {
+      const fieldWidth = this.measureTabSegmentWidth(tokens, tokenIndex + 1)
+      targetAbsolute =
+        stop.align === 'right'
+          ? stop.position - fieldWidth
+          : stop.position - fieldWidth / 2
+    }
+
+    this._hOffset = targetAbsolute - this._currentLeftMargin
+    this.captureCurrentLineAdvance()
+  }
+
+  /**
    * Applies indent and margins from a paragraph snapshot only.
    *
    * Used when exiting `{}` formatting groups: the parser restores full context
@@ -956,6 +1192,7 @@ export class MTextProcessor {
     if (typeof paragraph.right === 'number') {
       this._currentRightMargin = paragraph.right * this.defaultFontSize
     }
+    this.applyParagraphTabs(paragraph)
   }
 
   /**
@@ -980,6 +1217,7 @@ export class MTextProcessor {
     if (typeof paragraph.right === 'number') {
       this._currentRightMargin = paragraph.right * this.defaultFontSize
     }
+    this.applyParagraphTabs(paragraph)
   }
 
   /**
@@ -1324,7 +1562,10 @@ export class MTextProcessor {
 
     const group: THREE.Group = new THREE.Group()
 
-    for (const token of tokens) {
+    // Materialize so TABULATOR can look ahead for right/center field width.
+    const tokenList = Array.from(tokens)
+    for (let tokenIndex = 0; tokenIndex < tokenList.length; tokenIndex++) {
+      const token = tokenList[tokenIndex]
       if (token.type === TokenType.NEW_PARAGRAPH) {
         this.startNewParagraph(
           geometries,
@@ -1333,6 +1574,8 @@ export class MTextProcessor {
           lineCharBoxes,
           group
         )
+      } else if (token.type === TokenType.TABULATOR) {
+        this.processTabulator(tokenList, tokenIndex)
       } else if (token.type === TokenType.WORD) {
         const words = token.data
         if (Array.isArray(words)) {
