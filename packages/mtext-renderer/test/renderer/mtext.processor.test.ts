@@ -110,7 +110,12 @@ type FakeFontType = 'mesh' | 'shx'
 function createProcessor(
   fontType: FakeFontType = 'mesh',
   optionsOverride: Partial<MTextFormatOptions> = {},
-  fontScaleFactor = 1
+  fontScaleFactor = 1,
+  /**
+   * When set, `getCharShape(' ')` returns a space whose width is
+   * `fontSize * spaceWidthFactor` instead of falling back to the type default.
+   */
+  spaceWidthFactor?: number
 ) {
   const style: TextStyle = {
     name: 'default',
@@ -146,11 +151,24 @@ function createProcessor(
   }
 
   const fontManager = {
-    getFontScaleFactor: () => fontScaleFactor,
-    getFontType: () => fontType,
+    getFontScaleFactor: (name?: string) =>
+      typeof name === 'string' && name.toLowerCase() === 'romans'
+        ? 1.2
+        : fontScaleFactor,
+    getFontType: (name?: string) =>
+      typeof name === 'string' && name.toLowerCase() === 'romans'
+        ? ('shx' as const)
+        : fontType,
     findAndReplaceFont: (name: string) => name,
-    getCharShape: (char: string) => {
-      if (!char || char === ' ') return undefined
+    getCharShape: (char: string, _font?: string, fontSize = 24) => {
+      if (!char) return undefined
+      if (char === ' ') {
+        if (spaceWidthFactor == null) return undefined
+        return {
+          width: fontSize * spaceWidthFactor,
+          toGeometry: () => new THREE.ShapeGeometry(new THREE.Shape())
+        }
+      }
       return {
         width: 1,
         toGeometry: () => {
@@ -567,6 +585,54 @@ describe('MTextProcessor format state', () => {
     processor.processText([{ type: TOKEN_SPACE, ctx: null, data: null }] as any)
 
     expect(processor.hOffset).toBeCloseTo(24 * 0.3, 6)
+  })
+
+  it('measures blankWidth at scaled glyph size (fontScaleFactor included)', () => {
+    const scale = 0.75
+    const spaceFactor = 0.4
+    const { processor, options } = createProcessor(
+      'mesh',
+      {},
+      scale,
+      spaceFactor
+    )
+
+    const expected = options.fontSize! * scale * spaceFactor
+    expect(getCurrentContext(processor).blankWidth).toBeCloseTo(expected, 6)
+
+    processor.processText([{ type: TOKEN_SPACE, ctx: null, data: null }] as any)
+    expect(processor.hOffset).toBeCloseTo(expected, 6)
+  })
+
+  it('remeasures blankWidth when \\f switches to a font with a different scale', () => {
+    const scale = 0.75
+    const spaceFactor = 0.4
+    const { processor, options } = createProcessor(
+      'mesh',
+      {},
+      scale,
+      spaceFactor
+    )
+
+    processor.processText([
+      {
+        type: TOKEN_PROPERTIES_CHANGED,
+        ctx: null,
+        data: {
+          command: 'F',
+          changes: {
+            fontFace: { family: 'romans', style: 'Regular', weight: 400 }
+          },
+          depth: 1
+        }
+      },
+      { type: TOKEN_SPACE, ctx: null, data: null }
+    ] as any)
+
+    // romans mock scale is 1.2; space width follows that scaled size
+    const expected = options.fontSize! * 1.2 * spaceFactor
+    expect(getCurrentContext(processor).blankWidth).toBeCloseTo(expected, 6)
+    expect(processor.hOffset).toBeCloseTo(expected, 6)
   })
 
   it('accumulates vertical offset and height for consecutive empty lines', () => {

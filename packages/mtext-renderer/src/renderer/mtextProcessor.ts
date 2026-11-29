@@ -367,15 +367,18 @@ export class MTextProcessor {
         hasBigFont: !!this.textStyle.bigFont?.trim()
       })
       .toLowerCase()
+    // Seed blankWidth at the same scaled size calcuateLineParams will use
+    // (layout height × font scale). initLineParams() overwrites this shortly.
+    const fontScaleFactor = this.fontManager.getFontScaleFactor(resolvedFont)
     this._currentContext = new RenderContext({
-      fontScaleFactor: this.fontManager.getFontScaleFactor(resolvedFont),
+      fontScaleFactor,
       fontSize: options.fontSize,
       fontSizeScaleFactor: 1,
       italic: false,
       bold: false,
       blankWidth: this.calculateBlankWidthForFont(
         resolvedFont,
-        options.fontSize
+        options.fontSize * fontScaleFactor
       )
     })
     // Keep the entity colour's ACI/RGB semantics (especially ACI 7 foreground).
