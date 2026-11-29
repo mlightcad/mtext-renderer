@@ -1,6 +1,6 @@
 {
   "name": "@mlightcad/mtext-renderer",
-  "version": "0.13.11",
+  "version": "0.13.12",
   "description": "AutoCAD MText renderer based on Three.js",
   "license": "MIT",
   "author": "MLight Lee <mlight.lee@outlook.com>",
@@ -53,7 +53,7 @@
     "3d-text"
   ],
   "dependencies": {
-    "@mlightcad/shx-parser": "^1.4.5",
+    "@mlightcad/shx-parser": "^1.4.6",
     "iconv-lite": "^0.7.0",
     "idb": "^8.0.3",
     "opentype.js": "^2.0.0"
