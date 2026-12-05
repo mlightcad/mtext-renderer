@@ -11,11 +11,11 @@ import * as THREE from 'three'
 import { FontManager } from '../font'
 import { TextRenderProfiler } from '../memory/textRenderProfiler'
 import { buildCharBoxesFromObject } from './charBoxUtils'
+import { serializeMTextColor } from './colorUtils'
 import {
   DEFAULT_LINE_SPACE_FACTOR,
   DEFAULT_LINE_SPACE_STYLE
 } from './constants'
-import { serializeMTextColor } from './colorUtils'
 import { resolveMTextWrapWidth } from './mtextDataUtils'
 import {
   MTextLayoutCache,
