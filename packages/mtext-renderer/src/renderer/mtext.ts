@@ -146,6 +146,11 @@ export class MText extends THREE.Object3D {
    * Avoids re-parsing control codes on every {@link asyncDraw}.
    */
   private _contentFontNames: string[] | undefined
+  /**
+   * Memo for {@link needsFallbackFonts}: true once a character was found that
+   * the text's own content/style faces cannot draw.
+   */
+  private _needsFallbackFonts = false
 
   /** Raw mtext data to draw on demand */
   private _mtextData: MTextData
@@ -294,9 +299,6 @@ export class MText extends THREE.Object3D {
         // Schedule unused preset faces in the background only when this draw
         // actually waits on content/style fonts — empty first draws should not
         // pull the whole default chain.
-        if (awaitFonts && pendingFonts.length > 0 && fallbackFonts.length > 0) {
-          void this._fontManager.requestFonts(fallbackFonts)
-        }
         if (awaitFonts && pendingFonts.length > 0) {
           // Skip await entirely when every face is already resident — avoids a
           // microtask per MTEXT on large drawings (10k+ entities).
@@ -309,6 +311,25 @@ export class MText extends THREE.Object3D {
           }
         } else if (!awaitFonts) {
           void this._fontManager.requestFonts(fontsToRequest)
+        }
+        // Fallback chain: await it only when a character is not covered by
+        // this text's own content/style faces (e.g. CJK text on a style with
+        // no CJK face). Otherwise load it in the background so the draw does
+        // not block on the default preset.
+        if (
+          awaitFonts &&
+          fallbackFonts.length > 0 &&
+          this.needsFallbackFonts(fontsToRequest)
+        ) {
+          if (TextRenderProfiler.enabled) {
+            await TextRenderProfiler.timeAsync('requestFontsMs', () =>
+              this._fontManager.requestFonts(fallbackFonts)
+            )
+          } else {
+            await this._fontManager.requestFonts(fallbackFonts)
+          }
+        } else if (fallbackFonts.length > 0) {
+          void this._fontManager.requestFonts(fallbackFonts)
         }
       }
     } else if (pendingFonts.length > 0 || fallbackFonts.length > 0) {
@@ -343,7 +364,62 @@ export class MText extends THREE.Object3D {
       }
     }
 
+    // Sliced mesh faces lay out from manifest metrics but fetch outlines per
+    // Unicode slice. When the draw awaits fonts, also await the slices this
+    // text needs so the first paint has real glyphs instead of a redraw.
+    const glyphs = this._fontManager.requestGlyphs(
+      this._mtextData.text || '',
+      this.glyphFontNames()
+    )
+    if (glyphs) {
+      if (awaitFonts) {
+        if (TextRenderProfiler.enabled) {
+          await TextRenderProfiler.timeAsync('requestFontsMs', () => glyphs)
+        } else {
+          await glyphs
+        }
+      } else {
+        void glyphs.catch(() => undefined)
+      }
+    }
+
     this.syncDraw()
+  }
+
+  /**
+   * Whether this text needs a face from the fallback chain, i.e. it contains
+   * a character none of its content/style faces can draw. Memoized on the
+   * object because open paths call {@link asyncDraw} tens of thousands of
+   * times.
+   *
+   * @param fontNames - Content and style face names already awaited
+   */
+  private needsFallbackFonts(fontNames: readonly string[]): boolean {
+    if (!this._needsFallbackFonts) {
+      this._needsFallbackFonts = this._fontManager.needsFallbackFor(
+        this._mtextData.text || '',
+        fontNames
+      )
+    }
+    return this._needsFallbackFonts
+  }
+
+  /**
+   * Style and inline font names whose glyph slices this text may need.
+   */
+  private glyphFontNames(): string[] {
+    const names = this._contentFontNames ? this._contentFontNames.slice() : []
+    for (const font of [
+      this._style.font,
+      this._style.bigFont,
+      this._style.extendedFont
+    ]) {
+      if (font) {
+        const name = this.getFontName(font)
+        if (name) names.push(name)
+      }
+    }
+    return names
   }
 
   /**

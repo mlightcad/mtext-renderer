@@ -22,6 +22,16 @@ import {
 import { FontData, FontType } from './font'
 import { FontFactory } from './fontFactory'
 import { FontInfo, FontLoader, FontLoadStatus } from './fontLoader'
+import {
+  decompressGzip,
+  fetchBytes,
+  FontSliceLayout,
+  formatSlicePath,
+  isSupportedSliceLayout,
+  parseSlicedFontManifest,
+  type SlicedFontManifest
+} from './fontSlices'
+import { isSlicedMeshFontData, MeshFont, SlicedMeshFontData } from './meshFont'
 import { ShxFont } from './shxFont'
 
 /**
@@ -49,6 +59,19 @@ export interface FindAndReplaceFontOptions {
   hasBigFont?: boolean
   /** Explicit type preference when already known by the caller. */
   preferredType?: FontType
+}
+
+/**
+ * Event arguments for a glyph slice of a sliced mesh face becoming usable.
+ */
+export interface FontSliceLoadedEventArgs extends FontManagerEventArgs {
+  /** Slice index within the face's manifest. */
+  slice: number
+  /**
+   * True when text drawn before the slice arrived used placeholder glyphs
+   * (advance only) and must be rebuilt to show the outlines.
+   */
+  drawnWhilePending: boolean
 }
 
 /**
@@ -127,7 +150,12 @@ export class FontManager {
     /** Event triggered when a font cannot be found */
     fontNotFound: new EventManager<FontManagerEventArgs>(),
     /** Event triggered when a font is successfully loaded */
-    fontLoaded: new EventManager<FontManagerEventArgs>()
+    fontLoaded: new EventManager<FontManagerEventArgs>(),
+    /**
+     * Event triggered when one glyph slice of a sliced mesh face is parsed.
+     * Layout already used manifest metrics; this reports outline availability.
+     */
+    sliceLoaded: new EventManager<FontSliceLoadedEventArgs>()
   }
 
   /** In-flight {@link requestFont} promises keyed by normalized font name. */
@@ -162,6 +190,30 @@ export class FontManager {
    * See {@link renderStateKey}.
    */
   private renderStateVersion = 0
+  /**
+   * Sliced faces already registered, so their slice-loaded callback is wired
+   * exactly once (a face can be registered again after a release).
+   */
+  private readonly slicedFonts = new Set<MeshFont>()
+  /** Per-face timer coalescing `fontLoaded` dispatches from slice arrivals. */
+  private readonly slicedNotifyTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >()
+  /**
+   * When false, large faces are loaded as whole `.woff` programs even if the
+   * catalog offers a sliced layout. Used for before/after measurements.
+   */
+  public enableSlicedFonts = true
+  /** Network / cache counters for sliced faces, for diagnostics. */
+  public slicedFontStats = {
+    manifestRequests: 0,
+    manifestBytes: 0,
+    sliceRequests: 0,
+    sliceBytes: 0,
+    sliceCacheHits: 0,
+    sliceFailures: 0
+  }
 
   private constructor() {
     this.loader = new THREE.FileLoader()
@@ -280,6 +332,55 @@ export class FontManager {
    */
   getFontsToLoad(): readonly string[] {
     return [...new Set([...this.defaultFonts, ...this.symbolFonts])]
+  }
+
+  /**
+   * Whether `text` needs a face from {@link getFontsToLoad} that is not in
+   * `fontNames` to draw every character.
+   *
+   * Lets a draw wait on the fallback chain only when it will really be used:
+   * text fully covered by its own content/style faces (a Latin drawing, or a
+   * CJK style naming a CJK face) never blocks on the default preset. ASCII is
+   * assumed to be covered, so only characters above U+007F are scanned.
+   *
+   * @param text - Text content to scan
+   * @param fontNames - Content and style face names already loaded/awaited
+   * @returns True when at least one non-ASCII character is not covered
+   */
+  needsFallbackFor(text: string, fontNames: readonly string[]): boolean {
+    let hasWide = false
+    for (let i = 0; i < text.length; i++) {
+      if (text.charCodeAt(i) > 0x7f) {
+        hasWide = true
+        break
+      }
+    }
+    if (!hasWide) {
+      return false
+    }
+    const named: BaseFont[] = []
+    for (const name of fontNames) {
+      const font = this.loadedFontMap.get(this.normalizeFontName(name))
+      if (font && !named.includes(font)) {
+        named.push(font)
+      }
+    }
+    for (const char of text) {
+      if (char.charCodeAt(0) <= 0x7f) {
+        continue
+      }
+      let covered = false
+      for (const font of named) {
+        if (font.hasChar(char)) {
+          covered = true
+          break
+        }
+      }
+      if (!covered) {
+        return true
+      }
+    }
+    return false
   }
 
   /**
@@ -540,6 +641,12 @@ export class FontManager {
     if (!fontData || fontData.type !== 'mesh') {
       return undefined
     }
+    // A sliced face stores its metrics manifest here, not a font program.
+    // PDF embedding needs a complete TrueType, so report absence and let the
+    // caller resolve the face from its catalog URL.
+    if (fontData.sliced) {
+      return undefined
+    }
     const data = fontData.data
     if (data instanceof ArrayBuffer && data.byteLength > 0) {
       return data
@@ -722,7 +829,7 @@ export class FontManager {
     this.fontCacheLookupMisses.delete(normalized)
 
     try {
-      const font = FontFactory.instance.createFont(fontData)
+      const font = this.createFontFromData(fontData)
       fontData.alias?.forEach(name => font.names.add(name))
       this.registerFontInMap(fontData.name, font)
       this.events.fontLoaded.dispatch({ fontName: fontData.name })
@@ -1460,6 +1567,21 @@ export class FontManager {
     }
 
     const epoch = this.loadEpoch
+    // Sliced faces carry no font program in IndexedDB and must not be parsed
+    // as one; try the manifest + slices path before the legacy whole font.
+    if (
+      this.canLoadSlicedFont(fontInfo) &&
+      (await this.loadSlicedFont(
+        fontInfo,
+        fontData,
+        fontName,
+        catalogNames,
+        epoch
+      ))
+    ) {
+      return
+    }
+
     const cached = this.enableFontCache
       ? await FontCacheManager.instance.get(fontName)
       : undefined
@@ -1480,7 +1602,7 @@ export class FontManager {
         return
       }
       try {
-        const font = FontFactory.instance.createFont(cached)
+        const font = this.createFontFromData(cached)
         if (font) {
           // Prefer current fonts.json names over stale IndexedDB alias lists.
           this.applyCatalogNames(font, catalogNames)
@@ -1532,6 +1654,325 @@ export class FontManager {
     })
   }
 
+  /**
+   * Requests the glyph slices needed to draw `text` with sliced mesh faces.
+   *
+   * Each character is attributed to the named faces (style / inline fonts)
+   * that contain it, else to the first loaded default face that does —
+   * mirroring how layout resolves glyphs. Layout itself never waits: sliced
+   * faces lay out from manifest metrics. Await the result before building
+   * geometry when the first paint must show real outlines.
+   *
+   * @param text - Raw text (formatting codes are harmless; their ASCII lives
+   *   in the first, preloaded slice).
+   * @param fontNames - Style and inline font names used by the text.
+   * @returns A promise for the missing slices, or `undefined` when nothing is
+   *   missing (no allocation on the hot open path).
+   */
+  requestGlyphs(
+    text: string,
+    fontNames: readonly string[]
+  ): Promise<void> | undefined {
+    if (!text || this.slicedFonts.size === 0) return undefined
+    let named: BaseFont[] | undefined
+    let defaults: BaseFont[] | undefined
+    let perFont: Map<MeshFont, string[]> | undefined
+
+    const need = (font: BaseFont, char: string) => {
+      if (
+        font instanceof MeshFont &&
+        font.hasSlicedGlyphs &&
+        !font.isGlyphResident(char)
+      ) {
+        perFont ??= new Map()
+        const chars = perFont.get(font)
+        if (chars) chars.push(char)
+        else perFont.set(font, [char])
+      }
+    }
+
+    for (const char of text) {
+      if (char <= ' ') continue
+      if (!named) {
+        named = []
+        for (const name of fontNames) {
+          const font = this.loadedFontMap.get(this.normalizeFontName(name))
+          if (font && !named.includes(font)) named.push(font)
+        }
+      }
+      let covered = false
+      for (const font of named) {
+        if (font.hasChar(char)) {
+          covered = true
+          need(font, char)
+        }
+      }
+      if (covered) continue
+      if (!defaults) {
+        defaults = []
+        for (const name of this.defaultFonts) {
+          const font = this.loadedFontMap.get(name.toLowerCase())
+          if (font && !defaults.includes(font)) defaults.push(font)
+        }
+      }
+      for (const font of defaults) {
+        if (font.hasChar(char)) {
+          need(font, char)
+          break
+        }
+      }
+    }
+
+    if (!perFont) return undefined
+    let waits: Promise<void>[] | undefined
+    for (const [font, chars] of perFont) {
+      const wait = font.requestGlyphs(chars)
+      if (wait) (waits ??= []).push(wait)
+    }
+    return waits ? Promise.all(waits).then(() => undefined) : undefined
+  }
+
+  /**
+   * Creates a font from catalog / IndexedDB data, routing sliced faces (whose
+   * `data` is a manifest, not a font program) to the sliced constructor.
+   */
+  private createFontFromData(fontData: FontData): BaseFont {
+    if (fontData.sliced && !isSlicedMeshFontData(fontData.data)) {
+      if (!(fontData.data instanceof ArrayBuffer)) {
+        throw new Error(`Sliced face '${fontData.name}' has no manifest`)
+      }
+      return this.createSlicedFont(fontData, fontData.sliced, fontData.data)
+    }
+    return FontFactory.instance.createFont(fontData)
+  }
+
+  /**
+   * Builds a {@link MeshFont} backed by a manifest and lazily fetched slices.
+   */
+  private createSlicedFont(
+    fontData: FontData,
+    layout: FontSliceLayout,
+    manifestBytes: ArrayBuffer
+  ): MeshFont {
+    const manifest: SlicedFontManifest = parseSlicedFontManifest(manifestBytes)
+    if (manifest.sliceCount !== layout.count) {
+      throw new Error(
+        `Sliced face '${fontData.name}' manifest lists ${manifest.sliceCount} slices, catalog ${layout.count}`
+      )
+    }
+    const fontName = fontData.name
+    const payload: SlicedMeshFontData = {
+      manifest,
+      manifestBytes: manifestBytes.byteLength,
+      loadSlice: index => this.loadFontSlice(fontName, layout, index)
+    }
+    return FontFactory.instance.createFont({
+      ...fontData,
+      data: payload
+    }) as MeshFont
+  }
+
+  /**
+   * True when `fontInfo` offers a sliced layout this client can load here.
+   */
+  private canLoadSlicedFont(fontInfo: FontInfo): boolean {
+    return (
+      this.enableSlicedFonts &&
+      typeof fetch === 'function' &&
+      typeof DecompressionStream !== 'undefined' &&
+      this.resolveSliceLayout(fontInfo) != null
+    )
+  }
+
+  /**
+   * Returns the catalog layout with absolute manifest / slice URLs. Loaders
+   * other than {@link DefaultFontLoader} may leave them unresolved; derive
+   * them from the face URL, which ends with the catalog file name.
+   */
+  private resolveSliceLayout(fontInfo: FontInfo): FontSliceLayout | undefined {
+    const layout = fontInfo.sliced
+    if (!isSupportedSliceLayout(layout)) return undefined
+    if (layout.manifestUrl && layout.slicesUrl) {
+      return { ...layout }
+    }
+    const url = fontInfo.url ?? ''
+    if (!fontInfo.file || !url.endsWith(fontInfo.file)) return undefined
+    const base = url.slice(0, url.length - fontInfo.file.length)
+    return {
+      ...layout,
+      manifestUrl: base + layout.manifest,
+      slicesUrl: base + layout.slices
+    }
+  }
+
+  /**
+   * Loads a face from its manifest. Returns true when the load is settled
+   * (registered, already present, or superseded by a release); false lets
+   * the caller fall back to the whole `.woff` program.
+   */
+  private async loadSlicedFont(
+    fontInfo: FontInfo,
+    fontData: FontData,
+    fontName: string,
+    catalogNames: readonly string[],
+    epoch: number
+  ): Promise<boolean> {
+    const layout = this.resolveSliceLayout(fontInfo)
+    if (!layout) return false
+    try {
+      let manifestBytes: ArrayBuffer | undefined
+      let fromCache = false
+      if (this.enableFontCache) {
+        try {
+          const cached = await FontCacheManager.instance.get(fontName)
+          if (
+            cached?.sliced?.id === layout.id &&
+            cached.data instanceof ArrayBuffer
+          ) {
+            manifestBytes = cached.data
+            fromCache = true
+          } else if (cached) {
+            // Rebuilt face or a legacy whole-font entry: its slices (if any)
+            // belong to another build and only waste quota.
+            void FontCacheManager.instance
+              .deleteFontSlices(fontName)
+              .catch(() => undefined)
+          }
+        } catch {
+          // IndexedDB unavailable: download instead.
+        }
+      }
+      if (epoch !== this.loadEpoch) return true
+
+      if (!manifestBytes) {
+        const raw = await fetchBytes(layout.manifestUrl!)
+        this.slicedFontStats.manifestRequests++
+        this.slicedFontStats.manifestBytes += raw.byteLength
+        manifestBytes = await decompressGzip(raw, layout.manifestUrl!)
+        if (epoch !== this.loadEpoch) return true
+      }
+
+      if (this.isFontLoaded(fontName)) {
+        this.ensureCatalogAliases(fontName, catalogNames)
+        this.clearRequestStateForNames([fontName, ...catalogNames])
+        return true
+      }
+
+      const slicedData: FontData = {
+        ...fontData,
+        data: manifestBytes,
+        sliced: layout
+      }
+      const font = this.createSlicedFont(slicedData, layout, manifestBytes)
+      // '?' (the not-found shape) and Latin share the first slice; parse it
+      // before announcing the face so mixed-script text paints at once.
+      const warm = font.requestGlyphs('?A')
+      if (warm) await warm
+      if (epoch !== this.loadEpoch) return true
+      if (this.isFontLoaded(fontName)) {
+        this.ensureCatalogAliases(fontName, catalogNames)
+        this.clearRequestStateForNames([fontName, ...catalogNames])
+        return true
+      }
+
+      this.applyCatalogNames(font, catalogNames)
+      this.registerFontInMap(fontName, font)
+      if (this.enableFontCache && !fromCache) {
+        try {
+          // Keeps the resolved slice URLs so cache-only loads can fetch more.
+          await FontCacheManager.instance.set(fontName, slicedData)
+        } catch {
+          // Cache writes are best-effort.
+        }
+      }
+    } catch {
+      return false
+    }
+
+    if (epoch !== this.loadEpoch || !this.isFontLoaded(fontName)) {
+      return true
+    }
+    this.clearRequestStateForNames([fontName, ...catalogNames])
+    this.events.fontLoaded.dispatch({ fontName })
+    return true
+  }
+
+  /**
+   * Returns one gunzipped glyph slice, from IndexedDB when cached.
+   */
+  private async loadFontSlice(
+    fontName: string,
+    layout: FontSliceLayout,
+    index: number
+  ): Promise<ArrayBuffer | undefined> {
+    const key = FontCacheManager.sliceKey(fontName, layout.id, index)
+    if (this.enableFontCache) {
+      try {
+        const hit = await FontCacheManager.instance.getSlice(key)
+        if (hit) {
+          this.slicedFontStats.sliceCacheHits++
+          return hit
+        }
+      } catch {
+        // Fall through to the network.
+      }
+    }
+    const url = formatSlicePath(layout.slicesUrl ?? layout.slices, index)
+    let data: ArrayBuffer
+    try {
+      const raw = await fetchBytes(url)
+      this.slicedFontStats.sliceRequests++
+      this.slicedFontStats.sliceBytes += raw.byteLength
+      data = await decompressGzip(raw, url)
+    } catch {
+      this.slicedFontStats.sliceFailures++
+      return undefined
+    }
+    if (this.enableFontCache) {
+      void FontCacheManager.instance
+        .setSlice({ key, fontName, buildId: layout.id, index, data })
+        .catch(() => undefined)
+    }
+    return data
+  }
+
+  /**
+   * Routes slice arrivals of a registered sliced face to events. Text drawn
+   * with placeholders is invalidated and announced through `fontLoaded`
+   * (coalesced per face) so hosts that redraw on late fonts pick it up.
+   */
+  private wireSlicedFont(fontName: string, font: MeshFont) {
+    if (this.slicedFonts.has(font)) return
+    this.slicedFonts.add(font)
+    const epoch = this.loadEpoch
+    font.onGlyphsLoaded = (_font, slice, drawnWhilePending) => {
+      if (epoch !== this.loadEpoch) return
+      if (drawnWhilePending) {
+        this.renderStateVersion++
+      }
+      this.events.sliceLoaded.dispatch({ fontName, slice, drawnWhilePending })
+      if (drawnWhilePending && !this.slicedNotifyTimers.has(fontName)) {
+        this.slicedNotifyTimers.set(
+          fontName,
+          setTimeout(() => {
+            this.slicedNotifyTimers.delete(fontName)
+            if (epoch === this.loadEpoch) {
+              this.events.fontLoaded.dispatch({ fontName })
+            }
+          }, 0)
+        )
+      }
+    }
+  }
+
+  private clearSlicedNotifications() {
+    for (const timer of this.slicedNotifyTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.slicedNotifyTimers.clear()
+    this.slicedFonts.clear()
+  }
+
   private fontInfoToFontData(fontInfo: FontInfo) {
     const fontName = getFileNameWithoutExtension(fontInfo.file).toLowerCase()
     const type = ['ttf', 'otf', 'woff'].includes(fontInfo.type)
@@ -1558,7 +1999,7 @@ export class FontManager {
       if (this.fileNames && !this.fileNames.includes(name)) {
         continue
       }
-      const font = FontFactory.instance.createFont(fontFileData)
+      const font = this.createFontFromData(fontFileData)
       this.registerFontInMap(name, font)
     }
   }
@@ -1623,6 +2064,9 @@ export class FontManager {
     }
     register(primaryName)
     font.names.forEach(name => register(name))
+    if (font instanceof MeshFont && font.hasSlicedGlyphs) {
+      this.wireSlicedFont(primaryName, font)
+    }
     // One bump per registration, and only when the usable face set changes —
     // alias fan-out must not thrash the MText layout cache key.
     if (changed) {
@@ -1669,6 +2113,7 @@ export class FontManager {
       this.fontRequestAbsent.clear()
       this.fontCacheLookupMisses.clear()
       this.missedFonts = {}
+      this.clearSlicedNotifications()
       this.loadEpoch++
       this.renderStateVersion++
       return true
@@ -1678,6 +2123,9 @@ export class FontManager {
       return false
     }
     font.dispose?.()
+    if (font instanceof MeshFont) {
+      this.slicedFonts.delete(font)
+    }
     this.renderStateVersion++
     for (const [key, value] of this.loadedFontMap) {
       if (value === font) {

@@ -4,7 +4,12 @@ import { getFileNameWithoutExtension } from '../common'
 import { FontData } from '../font'
 import { getSourceByteLength } from '../memory/estimateGeometryBytes'
 import type { IndexedDbFontCacheStats } from '../memory/types'
-import { DB_STORES, DbFontCacheSchema, dbSchema } from './schema'
+import {
+  CachedFontSlice,
+  DB_STORES,
+  DbFontCacheSchema,
+  dbSchema
+} from './schema'
 
 /**
  * A simple font cache interface that provides map-like operations for font data
@@ -90,6 +95,52 @@ export class FontCacheManager {
   }
 
   /**
+   * Reads a cached manifest (`index` -1) or glyph slice of a sliced face.
+   * @param key - Key built by {@link sliceKey}
+   * @returns The cached payload, or undefined when absent
+   */
+  public async getSlice(key: string): Promise<ArrayBuffer | undefined> {
+    const db = await this.getDatabase()
+    const record = await db.get(DB_STORES.fontSlices, key)
+    return record?.data
+  }
+
+  /**
+   * Stores a downloaded manifest or glyph slice of a sliced face.
+   * @param record - Payload plus its face / build / slice identity
+   */
+  public async setSlice(record: CachedFontSlice): Promise<void> {
+    const db = await this.getDatabase()
+    await db.put(DB_STORES.fontSlices, record)
+  }
+
+  /**
+   * Drops every cached manifest and slice of a face, e.g. after its build id
+   * changed or the face must be evicted.
+   * @param fontName - Face name (file stem, lower case)
+   */
+  public async deleteFontSlices(fontName: string): Promise<void> {
+    const db = await this.getDatabase()
+    const keys = await db.getAllKeys(DB_STORES.fontSlices)
+    for (const key of keys) {
+      if (String(key).startsWith(`${fontName}:`)) {
+        await db.delete(DB_STORES.fontSlices, key)
+      }
+    }
+  }
+
+  /**
+   * Builds the IndexedDB key of a sliced-face payload.
+   */
+  public static sliceKey(
+    fontName: string,
+    buildId: string,
+    index: number
+  ): string {
+    return `${fontName}:${buildId}:${index}`
+  }
+
+  /**
    * Gets all fonts from the cache
    * @returns An array of all font data in the cache
    */
@@ -126,6 +177,7 @@ export class FontCacheManager {
   public async clear(): Promise<void> {
     const db = await this.getDatabase()
     await db.clear(DB_STORES.fonts)
+    await db.clear(DB_STORES.fontSlices)
   }
 
   /**
