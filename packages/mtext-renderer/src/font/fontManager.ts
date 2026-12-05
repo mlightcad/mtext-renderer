@@ -157,6 +157,11 @@ export class FontManager {
    * release do not re-register fonts into a cleared manager.
    */
   private loadEpoch = 0
+  /**
+   * Bumped whenever the set of usable faces or the fallback mapping changes.
+   * See {@link renderStateKey}.
+   */
+  private renderStateVersion = 0
 
   private constructor() {
     this.loader = new THREE.FileLoader()
@@ -188,11 +193,24 @@ export class FontManager {
   }
 
   /**
+   * Identifies the font state that text layout depends on: which faces are
+   * loaded plus the font mapping and default/symbol fallback chains. Two
+   * draws with the same inputs and the same key produce the same glyphs, so
+   * the MText layout cache includes it in its key.
+   */
+  get renderStateKey(): string {
+    return `${this.renderStateVersion}|${[...this.defaultFonts].join(',')}|${[
+      ...this.symbolFonts
+    ].join(',')}`
+  }
+
+  /**
    * Sets the font mapping configuration
    * @param mapping - The font mapping to set
    */
   setFontMapping(mapping: FontMapping) {
     this.fontMapping = mapping
+    this.renderStateVersion++
   }
 
   /**
@@ -765,10 +783,7 @@ export class FontManager {
    * @param options - Optional type hints when the file extension was stripped
    * @returns The original font name if found, or the replacement font name if not found
    */
-  findAndReplaceFont(
-    fontName: string,
-    options?: FindAndReplaceFontOptions
-  ) {
+  findAndReplaceFont(fontName: string, options?: FindAndReplaceFontOptions) {
     const requested = fontName == null ? '' : String(fontName)
     const missName = this.stripFontFileExtension(requested)
     let font = this.loadedFontMap.get(requested.toLowerCase())
@@ -893,10 +908,12 @@ export class FontManager {
    * @param options.skipBigfont - When true, ignores SHX BIGFONT faces so
    *   ASCII/Latin text is not forced through fullwidth CJK glyph cells.
    */
-  private pickLoadedDefaultFont(options: {
-    type?: FontType
-    skipBigfont?: boolean
-  } = {}): string | undefined {
+  private pickLoadedDefaultFont(
+    options: {
+      type?: FontType
+      skipBigfont?: boolean
+    } = {}
+  ): string | undefined {
     const { type, skipBigfont = false } = options
     for (const defaultFontName of this.defaultFonts) {
       const loaded = this.loadedFontMap.get(defaultFontName.toLowerCase())
@@ -1021,9 +1038,7 @@ export class FontManager {
     size: number,
     preferredType?: FontType
   ): BaseTextShape | undefined {
-    const tryDefaults = (
-      typeFilter?: FontType
-    ): BaseTextShape | undefined => {
+    const tryDefaults = (typeFilter?: FontType): BaseTextShape | undefined => {
       for (const fontName of this.defaultFonts) {
         const font = this.loadedFontMap.get(fontName.toLowerCase())
         if (!font) {
@@ -1083,9 +1098,7 @@ export class FontManager {
       if (font.type !== 'shx') {
         return undefined
       }
-      if (
-        (font.data as ShxFontData).header?.fontType !== ShxFontType.BIGFONT
-      ) {
+      if ((font.data as ShxFontData).header?.fontType !== ShxFontType.BIGFONT) {
         return undefined
       }
       if (!font.hasChar(char)) {
@@ -1595,10 +1608,14 @@ export class FontManager {
    * Registers a loaded font under its primary name and all aliases.
    */
   private registerFontInMap(primaryName: string, font: BaseFont) {
+    let changed = false
     const register = (name: string) => {
       const key = name.toLowerCase()
       if (!key) {
         return
+      }
+      if (this.loadedFontMap.get(key) !== font) {
+        changed = true
       }
       this.loadedFontMap.set(key, font)
       this.fontCacheLookupMisses.delete(key)
@@ -1606,6 +1623,11 @@ export class FontManager {
     }
     register(primaryName)
     font.names.forEach(name => register(name))
+    // One bump per registration, and only when the usable face set changes —
+    // alias fan-out must not thrash the MText layout cache key.
+    if (changed) {
+      this.renderStateVersion++
+    }
   }
 
   /**
@@ -1648,6 +1670,7 @@ export class FontManager {
       this.fontCacheLookupMisses.clear()
       this.missedFonts = {}
       this.loadEpoch++
+      this.renderStateVersion++
       return true
     }
     const font = this.loadedFontMap.get(fontToRelease.toLowerCase())
@@ -1655,6 +1678,7 @@ export class FontManager {
       return false
     }
     font.dispose?.()
+    this.renderStateVersion++
     for (const [key, value] of this.loadedFontMap) {
       if (value === font) {
         this.loadedFontMap.delete(key)

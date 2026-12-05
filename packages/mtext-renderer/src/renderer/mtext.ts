@@ -11,8 +11,16 @@ import * as THREE from 'three'
 import { FontManager } from '../font'
 import { TextRenderProfiler } from '../memory/textRenderProfiler'
 import { buildCharBoxesFromObject } from './charBoxUtils'
-import { DEFAULT_LINE_SPACE_FACTOR, DEFAULT_LINE_SPACE_STYLE } from './constants'
+import {
+  DEFAULT_LINE_SPACE_FACTOR,
+  DEFAULT_LINE_SPACE_STYLE
+} from './constants'
+import { serializeMTextColor } from './colorUtils'
 import { resolveMTextWrapWidth } from './mtextDataUtils'
+import {
+  MTextLayoutCache,
+  type MTextLayoutMaterialResolver
+} from './mtextLayoutCache'
 import { MTextFormatOptions, MTextProcessor } from './mtextProcessor'
 import { expandPercentControlCodes } from './percentControlCodes'
 import { StyleManager } from './styleManager'
@@ -322,9 +330,7 @@ export class MText extends THREE.Object3D {
     if (fonts.length > 0) {
       const styleNames = [
         this._style.font ? this.getFontName(this._style.font) : undefined,
-        this._style.bigFont
-          ? this.getFontName(this._style.bigFont)
-          : undefined,
+        this._style.bigFont ? this.getFontName(this._style.bigFont) : undefined,
         this._style.extendedFont
           ? this.getFontName(this._style.extendedFont)
           : undefined
@@ -445,6 +451,26 @@ export class MText extends THREE.Object3D {
    * @returns The created Three.js object, or undefined if creation fails
    */
   private loadMText(mtextData: MTextData, style: TextStyle) {
+    this.noteUnsupportedTextStyle(style)
+
+    // Layout is independent of insertion point and rotation, which only set
+    // the root transform below. Repeated labels (block text under every
+    // INSERT, dimension values) reuse one anchored layout.
+    const cacheKey = this.buildLayoutCacheKey(mtextData, style)
+    const cache = cacheKey
+      ? MTextLayoutCache.forStyleManager(this._styleManager)
+      : undefined
+    const resolveMaterial: MTextLayoutMaterialResolver = (kind, settings) =>
+      kind === 'mesh'
+        ? this._styleManager.getMeshBasicMaterial(settings)
+        : this._styleManager.getLineBasicMaterial(settings)
+    if (cache && cacheKey) {
+      const hit = cache.acquire(cacheKey, resolveMaterial, this._colorSettings)
+      if (hit) {
+        return this.applyPlacement(hit.object, mtextData)
+      }
+    }
+
     const { object, height: layoutHeight } = this.createMTextGroup(
       mtextData,
       style
@@ -453,7 +479,74 @@ export class MText extends THREE.Object3D {
       return undefined
     }
 
-    return this.finalizePlacement(object, mtextData, layoutHeight)
+    this.anchorLayout(object, mtextData, layoutHeight)
+    if (cache && cacheKey) {
+      cache.offer(
+        cacheKey,
+        object,
+        layoutHeight,
+        resolveMaterial,
+        this._colorSettings
+      )
+    }
+    return this.applyPlacement(object, mtextData)
+  }
+
+  /**
+   * Builds the {@link MTextLayoutCache} key: everything that affects layout,
+   * glyph geometry or leaf colors, but not insertion point or rotation.
+   *
+   * @returns The key, or `undefined` when caching is off or the input
+   *   cannot be serialized.
+   */
+  private buildLayoutCacheKey(
+    mtextData: MTextData,
+    style: TextStyle
+  ): string | undefined {
+    if (!MTextLayoutCache.enabled) return undefined
+    const {
+      position: _position,
+      rotation: _rotation,
+      directionVector: _directionVector,
+      ...layoutData
+    } = mtextData
+    const colors = this._colorSettings
+    try {
+      // Serialize color via the public wire shape — do not JSON the MTextColor
+      // instance (private field names are an implementation detail).
+      // JSON turns Infinity/NaN into null; keep them distinct in the key so
+      // "no wrap column" does not collide with an explicit null-ish width.
+      return JSON.stringify(
+        [
+          layoutData,
+          style,
+          colors.byLayerColor,
+          colors.byBlockColor,
+          colors.layer,
+          serializeMTextColor(colors.color),
+          this._fontManager.renderStateKey
+        ],
+        (_key, value) =>
+          typeof value === 'number' && !Number.isFinite(value)
+            ? String(value)
+            : value
+      )
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Counts draws that use an SHX style, for {@link StyleManager.unsupportedTextStyles}.
+   */
+  private noteUnsupportedTextStyle(style: TextStyle) {
+    if (style && style.font && style.font.endsWith('.shx')) {
+      const fontFileAndStyleName = `${style.font}_${style.name}`
+      if (!this.styleManager.unsupportedTextStyles[fontFileAndStyleName]) {
+        this.styleManager.unsupportedTextStyles[fontFileAndStyleName] = 0
+      }
+      this.styleManager.unsupportedTextStyles[fontFileAndStyleName]++
+    }
   }
 
   /**
@@ -479,16 +572,20 @@ export class MText extends THREE.Object3D {
       drawingDirection: MTextFlowDirection.BOTTOM_TO_TOP,
       collectCharBoxes: false
     }
-    return this.finalizePlacement(object, placementData, layoutHeight, {
+    const options = {
       shxFontType: this._fontManager.getShxFontType(style.font)
-    })
+    }
+    this.anchorLayout(object, placementData, layoutHeight, options)
+    return this.applyPlacement(object, placementData, options)
   }
 
   /**
+   * Moves laid-out geometry so the attachment point sits at the local origin.
+   * Depends only on layout inputs, so the result can be cached.
    *
    * @param options.shxFontType The type of SHX font.
    */
-  private finalizePlacement(
+  private anchorLayout(
     object: THREE.Object3D,
     mtextData: MTextData,
     layoutHeight: number,
@@ -597,7 +694,18 @@ export class MText extends THREE.Object3D {
       )
       obj.layers.enableAll()
     })
+  }
 
+  /**
+   * Sets the root transform from insertion point and rotation.
+   *
+   * @param options.shxFontType The type of SHX font.
+   */
+  private applyPlacement(
+    object: THREE.Object3D,
+    mtextData: MTextData,
+    options?: { shxFontType?: ShxFontType }
+  ) {
     // Keep insertion coordinates out of glyph vertices. Large drawing
     // positions are applied as object transforms after local anchor offsets.
     let rotateAngle = mtextData.rotation || 0
@@ -664,14 +772,6 @@ export class MText extends THREE.Object3D {
    * @returns An object containing the created Three.js object and its height
    */
   private createMTextGroup(mtextData: MTextData, style: TextStyle) {
-    if (style && style.font && style.font.endsWith('.shx')) {
-      const fontFileAndStyleName = `${style.font}_${style.name}`
-      if (!this.styleManager.unsupportedTextStyles[fontFileAndStyleName]) {
-        this.styleManager.unsupportedTextStyles[fontFileAndStyleName] = 0
-      }
-      this.styleManager.unsupportedTextStyles[fontFileAndStyleName]++
-    }
-
     const maxWidth = resolveMTextWrapWidth(mtextData) || 0
     // Attachment point drives default paragraph alignment even when MTEXT
     // `width` is 0 (no wrap column). AutoCAD still centers/rights each line
@@ -801,18 +901,14 @@ export class MText extends THREE.Object3D {
       rawText.includes('%') || rawText.includes('\\')
         ? expandUnicodeEscapes(expandPercentControlCodes(rawText))
         : rawText
-    const parser = new MTextParser(
-      expandedText,
-      context,
-      {
-        // AutoCAD keeps `\pxq*` / `\pi` / `\pl` until the next `\p` command.
-        // Resetting on `\P` made TopCenter+`\pxql` notes jump to the insertion
-        // point after the first line (handle 1B7A).
-        resetParagraphParameters: false,
-        yieldPropertyCommands: true,
-        yieldPercentSymbols: true
-      }
-    )
+    const parser = new MTextParser(expandedText, context, {
+      // AutoCAD keeps `\pxq*` / `\pi` / `\pl` until the next `\p` command.
+      // Resetting on `\P` made TopCenter+`\pxql` notes jump to the insertion
+      // point after the first line (handle 1B7A).
+      resetParagraphParameters: false,
+      yieldPropertyCommands: true,
+      yieldPercentSymbols: true
+    })
     const tokens = parser.parse()
     const object = textLine.processText(tokens)
     return {
