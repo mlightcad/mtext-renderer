@@ -299,6 +299,12 @@ export class MText extends THREE.Object3D {
         // Schedule unused preset faces in the background only when this draw
         // actually waits on content/style fonts — empty first draws should not
         // pull the whole default chain.
+        // Overlap the fallback chain with content/style loads when we will
+        // await those faces; otherwise kick it off after (or instead).
+        const fallbackRequest =
+          awaitFonts && pendingFonts.length > 0 && fallbackFonts.length > 0
+            ? this._fontManager.requestFonts(fallbackFonts)
+            : undefined
         if (awaitFonts && pendingFonts.length > 0) {
           // Skip await entirely when every face is already resident — avoids a
           // microtask per MTEXT on large drawings (10k+ entities).
@@ -312,24 +318,28 @@ export class MText extends THREE.Object3D {
         } else if (!awaitFonts) {
           void this._fontManager.requestFonts(fontsToRequest)
         }
-        // Fallback chain: await it only when a character is not covered by
+        // Await the fallback chain only when a character is not covered by
         // this text's own content/style faces (e.g. CJK text on a style with
-        // no CJK face). Otherwise load it in the background so the draw does
-        // not block on the default preset.
+        // no CJK face), so covered text never blocks on the default preset.
+        // Always schedule the preset otherwise — lazy draws and warm style
+        // caches still need symbol/default faces for %%c / late CJK.
         if (
           awaitFonts &&
           fallbackFonts.length > 0 &&
+          fallbackFonts.some(name => this._fontManager.needsFontLoad(name)) &&
           this.needsFallbackFonts(fontsToRequest)
         ) {
+          const wait = () =>
+            fallbackRequest ?? this._fontManager.requestFonts(fallbackFonts)
           if (TextRenderProfiler.enabled) {
-            await TextRenderProfiler.timeAsync('requestFontsMs', () =>
-              this._fontManager.requestFonts(fallbackFonts)
-            )
+            await TextRenderProfiler.timeAsync('requestFontsMs', wait)
           } else {
-            await this._fontManager.requestFonts(fallbackFonts)
+            await wait()
           }
         } else if (fallbackFonts.length > 0) {
-          void this._fontManager.requestFonts(fallbackFonts)
+          const pending =
+            fallbackRequest ?? this._fontManager.requestFonts(fallbackFonts)
+          void pending.catch(() => undefined)
         }
       }
     } else if (pendingFonts.length > 0 || fallbackFonts.length > 0) {
@@ -367,8 +377,9 @@ export class MText extends THREE.Object3D {
     // Sliced mesh faces lay out from manifest metrics but fetch outlines per
     // Unicode slice. When the draw awaits fonts, also await the slices this
     // text needs so the first paint has real glyphs instead of a redraw.
+    // Expand \U+ / %% escapes first — raw MTEXT is mostly ASCII otherwise.
     const glyphs = this._fontManager.requestGlyphs(
-      this._mtextData.text || '',
+      this.drawableText(),
       this.glyphFontNames()
     )
     if (glyphs) {
@@ -387,6 +398,17 @@ export class MText extends THREE.Object3D {
   }
 
   /**
+   * Text with `\U+XXXX` and percent control codes expanded the same way
+   * {@link loadMText} does before layout, so fallback / slice scans see the
+   * characters that will actually be drawn.
+   */
+  private drawableText(): string {
+    return expandUnicodeEscapes(
+      expandPercentControlCodes(this._mtextData.text || '')
+    )
+  }
+
+  /**
    * Whether this text needs a face from the fallback chain, i.e. it contains
    * a character none of its content/style faces can draw. Memoized on the
    * object because open paths call {@link asyncDraw} tens of thousands of
@@ -397,7 +419,7 @@ export class MText extends THREE.Object3D {
   private needsFallbackFonts(fontNames: readonly string[]): boolean {
     if (!this._needsFallbackFonts) {
       this._needsFallbackFonts = this._fontManager.needsFallbackFor(
-        this._mtextData.text || '',
+        this.drawableText(),
         fontNames
       )
     }

@@ -1582,11 +1582,22 @@ export class FontManager {
       return
     }
 
-    const cached = this.enableFontCache
+    let cached = this.enableFontCache
       ? await FontCacheManager.instance.get(fontName)
       : undefined
     if (epoch !== this.loadEpoch) {
       return
+    }
+    // A prior sliced session may have cached a manifest with no font program.
+    // When sliced loading is off, drop it so the whole `.woff` path can run.
+    if (cached?.sliced && !this.enableSlicedFonts) {
+      try {
+        await FontCacheManager.instance.delete(fontName)
+        await FontCacheManager.instance.deleteFontSlices(fontName)
+      } catch {
+        // Ignore cache deletion errors; network fetch is the recovery path.
+      }
+      cached = undefined
     }
     let loadedFromCache = false
     if (cached) {
@@ -1833,10 +1844,14 @@ export class FontManager {
             fromCache = true
           } else if (cached) {
             // Rebuilt face or a legacy whole-font entry: its slices (if any)
-            // belong to another build and only waste quota.
-            void FontCacheManager.instance
-              .deleteFontSlices(fontName)
-              .catch(() => undefined)
+            // belong to another build and only waste quota. Await the delete
+            // so later setSlice calls for this build are not wiped by a late
+            // getAllKeys scan.
+            try {
+              await FontCacheManager.instance.deleteFontSlices(fontName)
+            } catch {
+              // Best-effort; a leftover stale slice only wastes quota.
+            }
           }
         } catch {
           // IndexedDB unavailable: download instead.
@@ -1997,6 +2012,11 @@ export class FontManager {
     for (const fontFileData of fontFileDatas) {
       const { name } = fontFileData
       if (this.fileNames && !this.fileNames.includes(name)) {
+        continue
+      }
+      // Skip sliced manifests when sliced loading is off; loadFont will fetch
+      // the whole program on demand instead of registering a slice-backed face.
+      if (fontFileData.sliced && !this.enableSlicedFonts) {
         continue
       }
       const font = this.createFontFromData(fontFileData)
