@@ -1,16 +1,12 @@
-import { readFile } from 'node:fs/promises'
-
 import { Font as OpenTypeFont, parse } from 'opentype.js'
 
 import { FontData } from '../../src/font/font'
 import { parseSlicedFontManifest } from '../../src/font/fontSlices'
 import { MeshFont, SlicedMeshFontData } from '../../src/font/meshFont'
+import { loadBenchmarkFontBuffer } from '../perf/helpers/loadBenchmarkFont'
 
-/** Committed real face used to build sliced fixtures (SimSun, 256 upem). */
-const FIXTURE_FONT_URL = new URL(
-  '../../.font-cache/simsun.woff',
-  import.meta.url
-)
+/** Real face used to build sliced fixtures (SimSun, 256 upem); CDN-cached. */
+const FIXTURE_FONT_FILE = 'simsun.woff'
 
 /** Characters of the fixture, in slice order: Latin first, ideographs second. */
 export const FIXTURE_CHARS = [
@@ -163,12 +159,12 @@ function buildSliceProgram(
 }
 
 /**
- * Builds a whole-program font and its sliced twin from the committed SimSun
- * fixture: same outlines, a hand-written manifest and two gzipped slices.
+ * Builds a whole-program font and its sliced twin from SimSun: same outlines,
+ * a hand-written manifest and two gzipped slices. Downloads into `.font-cache`
+ * on first use so CI does not need a committed binary.
  */
 export async function buildSlicedFixture(): Promise<SlicedFixture> {
-  const file = await readFile(FIXTURE_FONT_URL)
-  const fullBytes = toArrayBuffer(new Uint8Array(file))
+  const fullBytes = await loadBenchmarkFontBuffer(FIXTURE_FONT_FILE)
   const source = parse(fullBytes)
 
   const glyphs = FIXTURE_CHARS.map(char => source.charToGlyph(char))

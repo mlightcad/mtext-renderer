@@ -13,7 +13,7 @@ import {
   TextStyle
 } from '../../src/renderer/types'
 
-const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data@main/fonts/'
 const LOCAL_SIMFANG_CANDIDATES = [
   path.resolve('../../../cad-viewer-nextjs-demo/cad-data/fonts/simfang.woff'),
   path.resolve('D:/code/cad-data/fonts/simfang.woff')

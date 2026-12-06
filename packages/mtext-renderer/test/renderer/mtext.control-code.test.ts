@@ -13,28 +13,23 @@ import {
   MTextAttachmentPoint,
   TextStyle
 } from '../../src/renderer/types'
-
-const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+import { loadBenchmarkFontBuffer } from '../perf/helpers/loadBenchmarkFont'
 
 async function loadShx(name: string, file: string): Promise<ShxFont> {
-  const response = await fetch(FONT_BASE + file)
-  if (!response.ok) throw new Error(`Failed to fetch ${file}`)
   const fontData: FontData = {
     name,
     type: 'shx',
-    data: await response.arrayBuffer(),
+    data: await loadBenchmarkFontBuffer(file),
     alias: [name]
   }
   return FontFactory.instance.createFont(fontData) as ShxFont
 }
 
 async function loadMeshFont(name: string, file: string): Promise<MeshFont> {
-  const response = await fetch(FONT_BASE + file)
-  if (!response.ok) throw new Error(`Failed to fetch ${file}`)
   const fontData: FontData = {
     name,
     type: 'mesh',
-    data: await response.arrayBuffer(),
+    data: await loadBenchmarkFontBuffer(file),
     alias: [name]
   }
   return FontFactory.instance.createFont(fontData) as MeshFont

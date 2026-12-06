@@ -8,7 +8,7 @@ import { ShxFont } from '../../src/font/shxFont'
 import { MText } from '../../src/renderer/mtext'
 import { createDefaultColorSettings } from '../../src/renderer/types'
 
-const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data@main/fonts/'
 const BENCHMARK_CHAR_COUNT = 500
 const BENCHMARK_FONT_SIZE = 16
 

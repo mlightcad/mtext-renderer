@@ -6,7 +6,7 @@ import { FontFactory } from '../../src/font/fontFactory'
 import { FontManager } from '../../src/font/fontManager'
 import { ShxFont } from '../../src/font/shxFont'
 
-const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data@main/fonts/'
 
 async function loadGbcbig(): Promise<ShxFont> {
   const response = await fetch(FONT_BASE + 'gbcbig.shx')

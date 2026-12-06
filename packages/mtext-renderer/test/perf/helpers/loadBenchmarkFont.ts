@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const FONT_CDN = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+const FONT_CDN = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data@main/fonts/'
 
 const packageRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
