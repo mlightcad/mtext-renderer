@@ -154,10 +154,11 @@ lookups stay O(log n) without shipping the full cmap or outlines.
 Otherwise (or if sliced load fails) it falls through to the legacy whole
 `.woff` / IndexedDB program path.
 
-When sliced loading is **off** but IndexedDB still holds a sliced manifest from
-a prior session, that entry is deleted and the whole-program path runs. Startup
-`getAllFontsFromCache` also skips sliced manifests in that mode so a warm cache
-cannot re-register slice-backed faces.
+When the sliced path is not taken (feature off, unsupported environment, or
+`loadSlicedFont` failed) but IndexedDB still holds a sliced manifest, that entry
+and its glyph slices are deleted before the whole-program path runs. Startup
+`getAllFontsFromCache` also skips sliced manifests when sliced loading is off so
+a warm cache cannot re-register slice-backed faces.
 
 ### 6.2 Registering a sliced face
 
@@ -202,15 +203,21 @@ have no MTEXT string to scan).
 
 ## 7. Caching
 
-IndexedDB schema v3 adds `fontSlices`:
+Two IndexedDB databases keep sliced caching from locking out older clients that
+still open the shared `mlightcad` font cache at version 2:
 
-| Store | Key | Value |
-|-------|-----|-------|
-| `fonts` | face name | `FontData` (manifest bytes + `sliced` layout for sliced faces) |
-| `fontSlices` | `${fontName}:${buildId}:${index}` | gunzipped slice (or manifest at index `-1` helpers) |
+| Database | Version | Store | Key | Value |
+|----------|---------|-------|-----|-------|
+| `mlightcad` | 2 | `fonts` | face name | `FontData` (whole program, or manifest bytes + `sliced` layout) |
+| `mlightcad-font-slices` | 1 | `fontSlices` | `${fontName}:${buildId}:${index}` | gunzipped glyph slice (`fontName` index for eviction) |
 
-On build-id mismatch the manager **awaits** `deleteFontSlices(fontName)` before
-writing new slices, so a late `getAllKeys` scan cannot wipe the new build.
+Optional `FontData.sliced` on the main store is ignored by older clients; a
+corrupt parse drops the entry and refetches the whole program. Slices live in
+the second database so the main DB version never needs to bump for this feature.
+
+On build-id mismatch (or when falling back to the whole-program path) the
+manager **awaits** deleting the fonts entry and its slices before continuing,
+so a failed sliced load cannot resurrect a stale manifest.
 
 PDF embedding still needs a complete TrueType: `getFontProgram` returns
 `undefined` for sliced faces and callers resolve the catalog URL instead.

@@ -356,6 +356,7 @@ export class UnifiedRenderer {
 
     let indexedDbFontCache: MemoryUsageReport['indexedDbFontCache'] = {
       fontCount: 0,
+      sliceCount: 0,
       totalBytes: 0,
       fonts: []
     }

@@ -8,8 +8,19 @@ import {
   CachedFontSlice,
   DB_STORES,
   DbFontCacheSchema,
-  dbSchema
+  DbFontSlicesSchema,
+  dbSchema,
+  slicesDbSchema
 } from './schema'
+
+function isVersionError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name: string }).name === 'VersionError'
+  )
+}
 
 /**
  * A simple font cache interface that provides map-like operations for font data
@@ -18,9 +29,19 @@ export class FontCacheManager {
   private static readonly DATABASE_NAME = 'mlightcad'
   private static readonly DATABASE_VERSION =
     dbSchema[dbSchema.length - 1].version
+  /** Dedicated DB so sliced payloads do not bump the shared `mlightcad` version. */
+  private static readonly SLICES_DATABASE_NAME = 'mlightcad-font-slices'
+  private static readonly SLICES_DATABASE_VERSION =
+    slicesDbSchema[slicesDbSchema.length - 1].version
   private static _instance: FontCacheManager | undefined
   private db: IDBPDatabase<DbFontCacheSchema> | undefined
+  private slicesDb: IDBPDatabase<DbFontSlicesSchema> | undefined
   private isClosing: boolean = false
+  /**
+   * Set when IndexedDB cannot be opened (private mode, VersionError with no
+   * recoverable connection, etc.). Callers then behave as if the cache is empty.
+   */
+  private unavailable = false
 
   private constructor() {
     // Close IndexedDB on page leave. Prefer pagehide over unload — Chrome
@@ -51,6 +72,7 @@ export class FontCacheManager {
    */
   public async set(fileName: string, fontData: FontData): Promise<void> {
     const db = await this.getDatabase()
+    if (!db) return
     await db.put(DB_STORES.fonts, { ...fontData, name: fileName })
   }
 
@@ -61,6 +83,7 @@ export class FontCacheManager {
    */
   public async get(fileName: string): Promise<FontData | undefined> {
     const db = await this.getDatabase()
+    if (!db) return undefined
     return await db.get(DB_STORES.fonts, fileName)
   }
 
@@ -86,46 +109,54 @@ export class FontCacheManager {
   }
 
   /**
-   * Deletes a font from the cache
+   * Deletes a font from the cache and any glyph slices belonging to it.
    * @param fileName The font file name (key)
    */
   public async delete(fileName: string): Promise<void> {
     const db = await this.getDatabase()
-    await db.delete(DB_STORES.fonts, fileName)
+    if (db) {
+      await db.delete(DB_STORES.fonts, fileName)
+    }
+    await this.deleteFontSlices(fileName)
   }
 
   /**
-   * Reads a cached manifest (`index` -1) or glyph slice of a sliced face.
+   * Reads a cached glyph slice of a sliced face.
    * @param key - Key built by {@link sliceKey}
    * @returns The cached payload, or undefined when absent
    */
   public async getSlice(key: string): Promise<ArrayBuffer | undefined> {
-    const db = await this.getDatabase()
+    const db = await this.getSlicesDatabase()
+    if (!db) return undefined
     const record = await db.get(DB_STORES.fontSlices, key)
     return record?.data
   }
 
   /**
-   * Stores a downloaded manifest or glyph slice of a sliced face.
+   * Stores a downloaded glyph slice of a sliced face.
    * @param record - Payload plus its face / build / slice identity
    */
   public async setSlice(record: CachedFontSlice): Promise<void> {
-    const db = await this.getDatabase()
+    const db = await this.getSlicesDatabase()
+    if (!db) return
     await db.put(DB_STORES.fontSlices, record)
   }
 
   /**
-   * Drops every cached manifest and slice of a face, e.g. after its build id
-   * changed or the face must be evicted.
+   * Drops every cached glyph slice of a face, e.g. after its build id changed
+   * or the face must be evicted. Does not remove the `fonts` store entry.
    * @param fontName - Face name (file stem, lower case)
    */
   public async deleteFontSlices(fontName: string): Promise<void> {
-    const db = await this.getDatabase()
-    const keys = await db.getAllKeys(DB_STORES.fontSlices)
-    for (const key of keys) {
-      if (String(key).startsWith(`${fontName}:`)) {
-        await db.delete(DB_STORES.fontSlices, key)
-      }
+    const db = await this.getSlicesDatabase()
+    if (!db) return
+    const index = db.transaction(DB_STORES.fontSlices, 'readwrite').store.index(
+      'fontName'
+    )
+    let cursor = await index.openCursor(fontName)
+    while (cursor) {
+      await cursor.delete()
+      cursor = await cursor.continue()
     }
   }
 
@@ -146,6 +177,7 @@ export class FontCacheManager {
    */
   public async getAll(): Promise<FontData[]> {
     const db = await this.getDatabase()
+    if (!db) return []
     return await db.getAll(DB_STORES.fonts)
   }
 
@@ -153,31 +185,51 @@ export class FontCacheManager {
    * Estimates IndexedDB font-blob storage size.
    *
    * @remarks
-   * This loads all cached font payloads into the JS heap temporarily via
-   * {@link getAll}, then measures each `data` ArrayBuffer.
+   * This loads cached font and slice payloads into the JS heap temporarily.
    */
   public async getStorageStats(): Promise<IndexedDbFontCacheStats> {
     const all = await this.getAll()
     const fonts = all.map(font => ({
       name: font.name,
-      type: font.type,
+      type: font.sliced ? 'mesh-sliced' : font.type,
       bytes: getSourceByteLength(font.data)
     }))
+
+    let sliceCount = 0
+    const slicesDb = await this.getSlicesDatabase()
+    if (slicesDb) {
+      const slices = await slicesDb.getAll(DB_STORES.fontSlices)
+      sliceCount = slices.length
+      for (const slice of slices) {
+        fonts.push({
+          name: `${slice.fontName}#${slice.index}`,
+          type: 'mesh-slice',
+          bytes: getSourceByteLength(slice.data)
+        })
+      }
+    }
+
     const totalBytes = fonts.reduce((sum, font) => sum + font.bytes, 0)
     return {
-      fontCount: fonts.length,
+      fontCount: all.length,
+      sliceCount,
       totalBytes,
       fonts
     }
   }
 
   /**
-   * Clears all fonts from the cache
+   * Clears all fonts and slices from the cache
    */
   public async clear(): Promise<void> {
     const db = await this.getDatabase()
-    await db.clear(DB_STORES.fonts)
-    await db.clear(DB_STORES.fontSlices)
+    if (db) {
+      await db.clear(DB_STORES.fonts)
+    }
+    const slicesDb = await this.getSlicesDatabase()
+    if (slicesDb) {
+      await slicesDb.clear(DB_STORES.fontSlices)
+    }
   }
 
   /**
@@ -202,6 +254,10 @@ export class FontCacheManager {
         this.db.close()
         this.db = undefined
       }
+      if (this.slicesDb) {
+        this.slicesDb.close()
+        this.slicesDb = undefined
+      }
     } finally {
       this.isClosing = false
     }
@@ -214,11 +270,17 @@ export class FontCacheManager {
   public async destroy(): Promise<void> {
     this.close()
     await indexedDB.deleteDatabase(FontCacheManager.DATABASE_NAME)
+    await indexedDB.deleteDatabase(FontCacheManager.SLICES_DATABASE_NAME)
     FontCacheManager._instance = undefined
   }
 
   // Private methods for database management
-  private async getDatabase(): Promise<IDBPDatabase<DbFontCacheSchema>> {
+  private async getDatabase(): Promise<
+    IDBPDatabase<DbFontCacheSchema> | undefined
+  > {
+    if (this.unavailable) {
+      return undefined
+    }
     if (this.isClosing) {
       throw new Error('Cannot perform operation while database is closing')
     }
@@ -227,61 +289,177 @@ export class FontCacheManager {
       return this.db
     }
 
-    this.db = await openDB<DbFontCacheSchema>(
-      FontCacheManager.DATABASE_NAME,
-      FontCacheManager.DATABASE_VERSION,
-      {
-        upgrade: (db, oldVersion, newVersion) =>
-          this.handleUpgrade(db, oldVersion, newVersion),
-        blocked() {
-          console.warn(
-            'Database upgrade blocked - please close other tabs using the application'
+    try {
+      this.db = await openDB<DbFontCacheSchema>(
+        FontCacheManager.DATABASE_NAME,
+        FontCacheManager.DATABASE_VERSION,
+        {
+          upgrade: (db, oldVersion, newVersion) =>
+            this.handleUpgrade(db, oldVersion, newVersion, dbSchema),
+          blocked() {
+            console.warn(
+              'Database upgrade blocked - please close other tabs using the application'
+            )
+          },
+          blocking() {
+            console.warn('Database blocking newer version - closing connection')
+            FontCacheManager.instance.close()
+          }
+        }
+      )
+      return this.db
+    } catch (error) {
+      if (isVersionError(error)) {
+        // A newer build already bumped this shared DB. Attach at the existing
+        // version so the fonts store remains usable; we never write unknown
+        // stores, and slices live in a separate database.
+        try {
+          this.db = await openDB<DbFontCacheSchema>(
+            FontCacheManager.DATABASE_NAME
           )
-        },
-        blocking() {
-          console.warn('Database blocking newer version - closing connection')
-          FontCacheManager.instance.close()
+          console.warn(
+            `Font cache opened at foreign IndexedDB version ${this.db.version}; expected ${FontCacheManager.DATABASE_VERSION}`
+          )
+          return this.db
+        } catch (fallbackError) {
+          console.warn(
+            'Font cache unavailable after VersionError; continuing without IndexedDB',
+            fallbackError
+          )
+          this.unavailable = true
+          return undefined
         }
       }
-    )
+      console.warn(
+        'Font cache unavailable; continuing without IndexedDB',
+        error
+      )
+      this.unavailable = true
+      return undefined
+    }
+  }
 
-    return this.db
+  private async getSlicesDatabase(): Promise<
+    IDBPDatabase<DbFontSlicesSchema> | undefined
+  > {
+    if (this.unavailable) {
+      return undefined
+    }
+    if (this.isClosing) {
+      throw new Error('Cannot perform operation while database is closing')
+    }
+
+    if (this.slicesDb) {
+      return this.slicesDb
+    }
+
+    try {
+      this.slicesDb = await openDB<DbFontSlicesSchema>(
+        FontCacheManager.SLICES_DATABASE_NAME,
+        FontCacheManager.SLICES_DATABASE_VERSION,
+        {
+          upgrade: (db, oldVersion, newVersion, transaction) => {
+            this.handleSlicesUpgrade(db, oldVersion, newVersion, transaction as never)
+          },
+          blocked() {
+            console.warn(
+              'Font slices database upgrade blocked - please close other tabs using the application'
+            )
+          },
+          blocking() {
+            console.warn(
+              'Font slices database blocking newer version - closing connection'
+            )
+            FontCacheManager.instance.close()
+          }
+        }
+      )
+      return this.slicesDb
+    } catch (error) {
+      if (isVersionError(error)) {
+        try {
+          this.slicesDb = await openDB<DbFontSlicesSchema>(
+            FontCacheManager.SLICES_DATABASE_NAME
+          )
+          console.warn(
+            `Font slices cache opened at foreign IndexedDB version ${this.slicesDb.version}; expected ${FontCacheManager.SLICES_DATABASE_VERSION}`
+          )
+          return this.slicesDb
+        } catch (fallbackError) {
+          console.warn(
+            'Font slices cache unavailable after VersionError; continuing without slice cache',
+            fallbackError
+          )
+          return undefined
+        }
+      }
+      console.warn(
+        'Font slices cache unavailable; continuing without slice cache',
+        error
+      )
+      return undefined
+    }
   }
 
   /**
    * Applies all schema versions that are greater than the old version and less than or equal to the new version
-   * @param db The database instance
-   * @param oldVersion The old version of the database
-   * @param newVersion The new version of the database
    */
   private handleUpgrade(
     db: IDBPDatabase<DbFontCacheSchema>,
     oldVersion: number,
-    newVersion: number | null
+    newVersion: number | null,
+    schemas: typeof dbSchema
   ): void {
-    const upgrades = dbSchema.filter(
+    const upgrades = schemas.filter(
       schema =>
         schema.version > oldVersion &&
         (!newVersion || schema.version <= newVersion)
     )
 
     for (const upgrade of upgrades) {
-      this.applySchemaVersion(db, upgrade)
+      for (const store of upgrade.stores) {
+        if (!db.objectStoreNames.contains(store.name)) {
+          db.createObjectStore(store.name, { keyPath: store.keyPath })
+        }
+      }
     }
   }
 
-  /**
-   * Applies a single schema version's changes to the database
-   * @param db The database instance
-   * @param schema The schema version to apply
-   */
-  private applySchemaVersion(
-    db: IDBPDatabase<DbFontCacheSchema>,
-    schema: (typeof dbSchema)[0]
+  private handleSlicesUpgrade(
+    db: IDBPDatabase<DbFontSlicesSchema>,
+    oldVersion: number,
+    newVersion: number | null,
+    transaction: {
+      objectStore(name: typeof DB_STORES.fontSlices): unknown
+    }
   ): void {
-    for (const store of schema.stores) {
-      if (!db.objectStoreNames.contains(store.name)) {
-        db.createObjectStore(store.name, { keyPath: store.keyPath })
+    const upgrades = slicesDbSchema.filter(
+      schema =>
+        schema.version > oldVersion &&
+        (!newVersion || schema.version <= newVersion)
+    )
+
+    for (const upgrade of upgrades) {
+      for (const store of upgrade.stores) {
+        const objectStore = (
+          db.objectStoreNames.contains(store.name)
+            ? transaction.objectStore(DB_STORES.fontSlices)
+            : db.createObjectStore(store.name, { keyPath: store.keyPath })
+        ) as {
+          indexNames: DOMStringList
+          createIndex(
+            name: string,
+            keyPath: string,
+            options?: IDBIndexParameters
+          ): unknown
+        }
+        for (const index of store.indexes ?? []) {
+          if (!objectStore.indexNames.contains(index.name)) {
+            objectStore.createIndex(index.name, index.keyPath, {
+              unique: index.unique
+            })
+          }
+        }
       }
     }
   }

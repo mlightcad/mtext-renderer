@@ -829,9 +829,15 @@ export class FontManager {
     this.fontCacheLookupMisses.delete(normalized)
 
     try {
+      if (fontData.sliced && !this.enableSlicedFonts) {
+        await this.dropCachedSlicedFont(fontData.name)
+        this.fontCacheLookupMisses.add(normalized)
+        return false
+      }
       const font = this.createFontFromData(fontData)
       fontData.alias?.forEach(name => font.names.add(name))
       this.registerFontInMap(fontData.name, font)
+      await this.warmSlicedFont(font)
       this.events.fontLoaded.dispatch({ fontName: fontData.name })
       return true
     } catch {
@@ -1588,15 +1594,11 @@ export class FontManager {
     if (epoch !== this.loadEpoch) {
       return
     }
-    // A prior sliced session may have cached a manifest with no font program.
-    // When sliced loading is off, drop it so the whole `.woff` path can run.
-    if (cached?.sliced && !this.enableSlicedFonts) {
-      try {
-        await FontCacheManager.instance.delete(fontName)
-        await FontCacheManager.instance.deleteFontSlices(fontName)
-      } catch {
-        // Ignore cache deletion errors; network fetch is the recovery path.
-      }
+    // Legacy whole-program path cannot use a sliced manifest. Drop it whenever
+    // we are not taking the sliced route (feature off, unsupported env, or
+    // loadSlicedFont failed) so a stale build cannot register as a face.
+    if (cached?.sliced) {
+      await this.dropCachedSlicedFont(fontName)
       cached = undefined
     }
     let loadedFromCache = false
@@ -1618,6 +1620,7 @@ export class FontManager {
           // Prefer current fonts.json names over stale IndexedDB alias lists.
           this.applyCatalogNames(font, catalogNames)
           this.registerFontInMap(fontName, font)
+          await this.warmSlicedFont(font)
           await this.persistCatalogAliases(fontName, catalogNames)
           loadedFromCache = true
         }
@@ -1784,6 +1787,33 @@ export class FontManager {
   }
 
   /**
+   * Removes a sliced face's IndexedDB manifest and glyph slices. Used when
+   * falling back to the whole-program path or when the catalog build id
+   * changed, so a later failure cannot resurrect the stale entry.
+   */
+  private async dropCachedSlicedFont(fontName: string): Promise<void> {
+    try {
+      await FontCacheManager.instance.delete(fontName)
+    } catch {
+      // Ignore cache deletion errors; network fetch is the recovery path.
+    }
+  }
+
+  /**
+   * Warms the Latin / `?` slice for a sliced face loaded from cache so the
+   * first paint matches the network path (which awaits `requestGlyphs('?A')`).
+   */
+  private async warmSlicedFont(font: BaseFont): Promise<void> {
+    if (!(font instanceof MeshFont) || !font.hasSlicedGlyphs) {
+      return
+    }
+    const warm = font.requestGlyphs('?A')
+    if (warm) {
+      await warm
+    }
+  }
+
+  /**
    * True when `fontInfo` offers a sliced layout this client can load here.
    */
   private canLoadSlicedFont(fontInfo: FontInfo): boolean {
@@ -1843,15 +1873,10 @@ export class FontManager {
             manifestBytes = cached.data
             fromCache = true
           } else if (cached) {
-            // Rebuilt face or a legacy whole-font entry: its slices (if any)
-            // belong to another build and only waste quota. Await the delete
-            // so later setSlice calls for this build are not wiped by a late
-            // getAllKeys scan.
-            try {
-              await FontCacheManager.instance.deleteFontSlices(fontName)
-            } catch {
-              // Best-effort; a leftover stale slice only wastes quota.
-            }
+            // Rebuilt face or a legacy whole-font entry: drop the fonts-store
+            // record and its slices so a failed network fetch cannot fall
+            // through and re-register a stale sliced manifest.
+            await this.dropCachedSlicedFont(fontName)
           }
         } catch {
           // IndexedDB unavailable: download instead.
@@ -2019,8 +2044,18 @@ export class FontManager {
       if (fontFileData.sliced && !this.enableSlicedFonts) {
         continue
       }
-      const font = this.createFontFromData(fontFileData)
-      this.registerFontInMap(name, font)
+      try {
+        const font = this.createFontFromData(fontFileData)
+        this.registerFontInMap(name, font)
+        await this.warmSlicedFont(font)
+      } catch {
+        // Corrupt / schema-stale entry — drop and let a later load refetch.
+        try {
+          await FontCacheManager.instance.delete(name)
+        } catch {
+          // Best-effort.
+        }
+      }
     }
   }
 

@@ -11,11 +11,10 @@ export const DB_STORES = {
 } as const
 
 /**
- * Database schema interface for the font cache
- */
-/**
- * One cached payload of a sliced mesh face: its metrics manifest
- * (`index` -1) or one glyph slice.
+ * One cached glyph slice of a sliced mesh face.
+ *
+ * Manifests live in the `fonts` store (`FontData.data` + `FontData.sliced`),
+ * not here — this store only holds gunzipped TrueType slice payloads.
  */
 export interface CachedFontSlice {
   /** `${fontName}:${buildId}:${index}` */
@@ -24,25 +23,38 @@ export interface CachedFontSlice {
   fontName: string
   /** Build id from `fonts.json`; a rebuilt face gets new cache entries. */
   buildId: string
-  /** Slice index, or -1 for the manifest. */
+  /** Slice index within the face. */
   index: number
-  /** Gunzipped manifest or gunzipped slice bytes, as downloaded. */
+  /** Gunzipped slice bytes. */
   data: ArrayBuffer
 }
 
+/**
+ * Main font-cache database (`mlightcad`). Kept at version 2 so older clients
+ * that share this origin can still open it after sliced caching ships.
+ */
 export interface DbFontCacheSchema extends DBSchema {
   [DB_STORES.fonts]: {
     key: string
     value: FontData
   }
+}
+
+/**
+ * Separate slices database (`mlightcad-font-slices`). Using a second DB avoids
+ * bumping the main `mlightcad` version, which would `VersionError` any older
+ * tab / package still opening the shared font cache.
+ */
+export interface DbFontSlicesSchema extends DBSchema {
   [DB_STORES.fontSlices]: {
     key: string
     value: CachedFontSlice
+    indexes: { fontName: string }
   }
 }
 
 /**
- * Database schema versions
+ * Database schema versions for the main `mlightcad` font cache.
  */
 export const dbSchema = [
   {
@@ -62,19 +74,21 @@ export const dbSchema = [
         keyPath: 'name'
       }
     ]
-  },
+  }
+]
+
+/**
+ * Schema for the dedicated slices database. Independent versioning so sliced
+ * cache can evolve without locking out older main-DB clients.
+ */
+export const slicesDbSchema = [
   {
-    // Sliced faces cache their manifest and each glyph slice separately so a
-    // later open only downloads slices it has never needed before.
-    version: 3,
+    version: 1,
     stores: [
       {
-        name: DB_STORES.fonts,
-        keyPath: 'name'
-      },
-      {
         name: DB_STORES.fontSlices,
-        keyPath: 'key'
+        keyPath: 'key',
+        indexes: [{ name: 'fontName', keyPath: 'fontName', unique: false }]
       }
     ]
   }
