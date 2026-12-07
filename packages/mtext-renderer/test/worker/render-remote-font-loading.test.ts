@@ -49,6 +49,7 @@ class MockWorker {
       if (
         type === 'setLazyFontLoading' ||
         type === 'setAwaitFontsBeforeDraw' ||
+        type === 'setEnableSlicedFonts' ||
         type === 'setFontUrl'
       ) {
         this.onmessage?.({
@@ -721,6 +722,25 @@ describe('render remote font loading', () => {
     }
 
     await renderer.setAwaitFontsBeforeDraw(false)
+    renderer.destroy()
+  })
+
+  it('WebWorkerRenderer setEnableSlicedFonts mirrors flag to all workers', async () => {
+    const renderer = new WebWorkerRenderer({ poolSize: 2, timeOut: 5000 })
+
+    await renderer.setEnableSlicedFonts(false)
+
+    expect(FontManager.instance.enableSlicedFonts).toBe(false)
+    for (const worker of workerInstances) {
+      expect(worker.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'setEnableSlicedFonts',
+          data: { enabled: false }
+        })
+      )
+    }
+
+    await renderer.setEnableSlicedFonts(true)
     renderer.destroy()
   })
 
