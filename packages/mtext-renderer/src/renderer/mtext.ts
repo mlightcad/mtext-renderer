@@ -45,6 +45,7 @@ import { expandUnicodeEscapes } from './unicodeEscapes'
 
 const _anchorPlacementMatrix = /*@__PURE__*/ new THREE.Matrix4()
 const _anchorPlacementTranslation = /*@__PURE__*/ new THREE.Matrix4()
+const _anchorPlacementBox = /*@__PURE__*/ new THREE.Box3()
 const tempPoint = /*@__PURE__*/ new THREE.Vector3()
 const tempPoint2 = /*@__PURE__*/ new THREE.Vector3()
 const tempPoint3 = /*@__PURE__*/ new THREE.Vector3()
@@ -601,6 +602,11 @@ export class MText extends THREE.Object3D {
     let width = resolveMTextWrapWidth(mtextData)
     object.updateWorldMatrix(true, true)
     const bbox = new THREE.Box3().setFromObject(object)
+    // Placement-mode mesh glyphs have no Mesh children — setFromObject misses
+    // them. Union their local AABBs so mixed mesh+SHX runs still anchor against
+    // the full ink frame (otherwise TopLeft pins only the SHX subset and the
+    // mesh lines shift upward by roughly half the block height).
+    this.unionMeshGlyphPlacementBounds(object, bbox)
     if (!Number.isFinite(width)) {
       const logicalAdvanceWidth = object.userData?.logicalAdvanceWidth
       const measured =
@@ -915,6 +921,39 @@ export class MText extends THREE.Object3D {
       object: object,
       height: textLine.totalHeight
     }
+  }
+
+  /**
+   * Expands `target` with world-space AABBs of {@link MeshGlyphPlacement} entries.
+   *
+   * Placement-mode TrueType glyphs store unit geometries + matrices in
+   * `userData` instead of Mesh children, so {@link THREE.Box3.setFromObject}
+   * cannot see them. Anchoring must still account for that ink when SHX
+   * strokes on the same MTEXT would otherwise form a partial geometry box.
+   */
+  private unionMeshGlyphPlacementBounds(
+    object: THREE.Object3D,
+    target: THREE.Box3
+  ) {
+    object.traverse(obj => {
+      const placements = obj.userData?.[MESH_GLYPH_PLACEMENTS_USERDATA] as
+        | MeshGlyphPlacement[]
+        | undefined
+      if (!placements || placements.length === 0) return
+
+      obj.updateWorldMatrix(false, false)
+      for (const placement of placements) {
+        if (!placement.geometry.boundingBox) {
+          placement.geometry.computeBoundingBox()
+        }
+        if (!placement.geometry.boundingBox) continue
+        _anchorPlacementBox.copy(placement.geometry.boundingBox)
+        _anchorPlacementMatrix.fromArray(placement.matrixElements)
+        _anchorPlacementBox.applyMatrix4(_anchorPlacementMatrix)
+        _anchorPlacementBox.applyMatrix4(obj.matrixWorld)
+        target.union(_anchorPlacementBox)
+      }
+    })
   }
 
   /**

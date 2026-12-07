@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { MText } from '../../src/renderer/mtext'
 import {
   createDefaultColorSettings,
+  MESH_GLYPH_PLACEMENTS_USERDATA,
   MTextAttachmentPoint,
   MTextFlowDirection,
   TextStyle
@@ -545,5 +546,114 @@ describe('MText attachment anchoring', () => {
     expect(mtext.box.max.x).toBeLessThan(position.x + 100)
     expect(mtext.box.min.y).toBeGreaterThan(position.y - 100)
     expect(mtext.box.max.y).toBeLessThan(position.y + 100)
+  })
+
+  it('TopLeft anchors against mesh placements when setFromObject only sees lower SHX ink', () => {
+    // Regression for handle 81E966: SimSun mesh glyphs lived in placement
+    // userdata while a later missing `\fYouYuan` fell back to hztxt SHX line
+    // geometry. setFromObject then reported only the lower half, and TopLeft
+    // pinned that subset — shifting the whole block up by ~½ height.
+    const textHeight = 24
+    const style: TextStyle = {
+      name: 'default',
+      standardFlag: 0,
+      fixedTextHeight: 0,
+      widthFactor: 1,
+      obliqueAngle: 0,
+      textGenerationFlag: 0,
+      lastHeight: textHeight,
+      font: 'fake',
+      bigFont: ''
+    }
+    const styleManager = {
+      unsupportedTextStyles: {},
+      getMeshBasicMaterial: vi
+        .fn()
+        .mockReturnValue(new THREE.MeshBasicMaterial()),
+      getLineBasicMaterial: vi
+        .fn()
+        .mockReturnValue(new THREE.LineBasicMaterial())
+    }
+    const fontManager = {
+      getFontScaleFactor: () => 1,
+      getFontType: () => 'mesh',
+      findAndReplaceFont: (name: string) => name,
+      getCharShape: (_char: string, _fontName: string, size: number) => ({
+        width: 10,
+        toGeometry: () => createShapeGeometry(10, size)
+      }),
+      getNotFoundTextShape: () => undefined
+    }
+
+    const mtext = new MText(
+      {
+        text: 'A',
+        height: textHeight,
+        width: 100,
+        position: { x: 0, y: 0, z: 0 },
+        attachmentPoint: MTextAttachmentPoint.TopLeft
+      },
+      style,
+      styleManager as any,
+      fontManager as any,
+      createDefaultColorSettings()
+    )
+
+    mtext.syncDraw()
+    const renderRoot = mtext.children[0] as THREE.Object3D
+    expect(renderRoot).toBeDefined()
+
+    // Replace drawn content with: lower-half SHX-like mesh + upper-half mesh
+    // placement (invisible to setFromObject) — the pre-fix failure mode.
+    const upperGeom = createShapeGeometry(10, textHeight)
+    const lowerGeom = createShapeGeometry(10, textHeight)
+    lowerGeom.translate(0, -textHeight * 2, 0)
+
+    const survivors: THREE.Object3D[] = []
+    renderRoot.traverse(child => {
+      if (child !== renderRoot) survivors.push(child)
+    })
+    for (const child of survivors) {
+      child.removeFromParent()
+    }
+
+    const lowerMesh = new THREE.Mesh(lowerGeom, new THREE.MeshBasicMaterial())
+    renderRoot.add(lowerMesh)
+
+    const placementOwner = new THREE.Object3D()
+    const matrix = new THREE.Matrix4().makeTranslation(0, -textHeight, 0)
+    placementOwner.userData[MESH_GLYPH_PLACEMENTS_USERDATA] = [
+      {
+        geometry: upperGeom,
+        matrixElements: new Float32Array(matrix.elements)
+      }
+    ]
+    renderRoot.add(placementOwner)
+
+    ;(mtext as any).anchorLayout(
+      renderRoot,
+      {
+        text: 'A',
+        height: textHeight,
+        width: 100,
+        position: { x: 0, y: 0, z: 0 },
+        attachmentPoint: MTextAttachmentPoint.TopLeft
+      },
+      textHeight * 2
+    )
+
+    // createGeometryBox only sees Mesh geometry (the lower SHX stand-in). With
+    // the fix it must stay at [-48,-24]; the old bug translated it up by +24.
+    const box = createGeometryBox(renderRoot)
+    expect(box.min.y).toBeCloseTo(-2 * textHeight, 1)
+    expect(box.max.y).toBeCloseTo(-textHeight, 1)
+
+    const placements = placementOwner.userData[
+      MESH_GLYPH_PLACEMENTS_USERDATA
+    ] as Array<{ matrixElements: Float32Array }>
+    const placed = new THREE.Matrix4().fromArray(placements[0].matrixElements)
+    const origin = new THREE.Vector3().setFromMatrixPosition(placed)
+    // Upper placement top was at y=0; TopLeft must not shift it above insertion.
+    expect(origin.y).toBeCloseTo(-textHeight, 1)
   })
 })
