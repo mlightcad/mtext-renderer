@@ -2508,13 +2508,21 @@ export class MTextProcessor {
     if (this._options.removeFontExtension) {
       processedFontName = fontName.replace(/\.(ttf|otf|woff|shx)$/, '')
     }
+    // Bare TrueType family names (`YouYuan`, `SimSun`) must not inherit the
+    // style Big Font as an SHX-type hint. That forced missing CJK TTF faces
+    // onto `hztxt`, which looked wrong and left only SHX strokes in the
+    // anchor bbox while earlier SimSun glyphs lived in mesh placements —
+    // TopLeft then shifted the block up by about half its height.
+    // SHX requests keep the Big Font hint (`\Ftxt8`, `\Ftssdeng,hztxt`).
+    const isShxRequest =
+      preferredType === 'shx' ||
+      /\.shx$/i.test(fontName) ||
+      fontName.includes(',')
     // Lowercase to match FontManager's loadedFontMap keys (same as style init).
     this._currentContext.fontFace.family = this.fontManager
       .findAndReplaceFont(processedFontName, {
-        preferredType,
-        // Inline `\f` switches only change the primary face; keep the style
-        // Big Font as an SHX-type hint when the face name lost its extension.
-        hasBigFont: !!this.textStyle.bigFont?.trim()
+        preferredType: preferredType ?? (isShxRequest ? undefined : 'mesh'),
+        hasBigFont: isShxRequest && !!this.textStyle.bigFont?.trim()
       })
       .toLowerCase()
     // also measures the space of the new face at the new size

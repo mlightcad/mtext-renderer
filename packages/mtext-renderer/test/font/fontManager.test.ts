@@ -244,6 +244,22 @@ describe('FontManager', () => {
         hasBigFont: true
       })
     ).toBe('simsun')
+    // Bare TrueType family names (e.g. `\fYouYuan|b0|i0|c134|p49;`) must stay
+    // on mesh even when the text style carries a Big Font — otherwise the
+    // hasBigFont SHX hint picks hztxt and the run looks like a different face.
+    expect(
+      FontManager.instance.findAndReplaceFont('YouYuan', {
+        preferredType: 'mesh',
+        hasBigFont: true
+      })
+    ).toBe('simsun')
+    // Without the mesh preference, hasBigFont still forces SHX (legacy style
+    // primary faces such as extension-stripped `txt8`).
+    expect(
+      FontManager.instance.findAndReplaceFont('YouYuan', {
+        hasBigFont: true
+      })
+    ).toBe('hztxt')
   })
 
   it('finds fonts by name, strips common font extensions, and records misses', () => {
