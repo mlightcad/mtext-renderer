@@ -1170,4 +1170,21 @@ describe('FontManager.needsFallbackFor', () => {
     const manager = FontManager.instance as any
     expect(manager.needsFallbackFor('图', ['missing'])).toBe(true)
   })
+
+  it('ignores characters skipped by skipChar (symbol literals)', () => {
+    const manager = FontManager.instance as any
+    manager.loadedFontMap.set(
+      'txt',
+      createFakeFont({ hasChar: vi.fn().mockReturnValue(false) })
+    )
+
+    expect(
+      manager.needsFallbackFor('∅°±', ['txt'], {
+        skipChar: (char: string) => '∅°±'.includes(char)
+      })
+    ).toBe(false)
+    expect(manager.needsFallbackFor('∅图', ['txt'], {
+      skipChar: (char: string) => char === '∅'
+    })).toBe(true)
+  })
 })

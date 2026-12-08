@@ -147,6 +147,29 @@ const minimalTextStyle: TextStyle = {
   lastHeight: 10
 }
 
+function createFakeFont(overrides: Record<string, unknown> = {}) {
+  return {
+    names: new Set<string>(),
+    type: 'shx',
+    unsupportedChars: { '?': 1 },
+    hasChar: vi.fn().mockReturnValue(false),
+    getCharShape: vi.fn(),
+    getCodeShape: vi.fn(),
+    getScaleFactor: vi.fn().mockReturnValue(1),
+    getNotFoundTextShape: vi.fn(),
+    dispose: vi.fn(),
+    estimateMemoryUsage: vi.fn().mockReturnValue({
+      names: [],
+      type: 'shx',
+      sourceByteLength: 0,
+      parsedFontEstimatedBytes: 0,
+      charGeometryCache: { entries: 0, maxEntries: 4096, estimatedBytes: 0 },
+      estimatedBytes: 0
+    }),
+    ...overrides
+  }
+}
+
 describe('render remote font loading', () => {
   let loadFontsByNames: ReturnType<typeof vi.spyOn>
   let getAvailableFonts: ReturnType<typeof vi.spyOn>
@@ -753,7 +776,8 @@ describe('render remote font loading', () => {
 })
 
 describe('MText.asyncDraw fallback-chain gating', () => {
-  let releaseFallback!: () => void
+  let releaseDefault!: () => void
+  let releaseSymbol!: () => void
   let requestFonts: ReturnType<typeof vi.spyOn>
 
   beforeEach(() => {
@@ -762,31 +786,45 @@ describe('MText.asyncDraw fallback-chain gating', () => {
     FontManager.instance.awaitFontsBeforeDraw = true
     FontManager.instance.defaultFonts = new Set(['simkai'])
     FontManager.instance.symbolFonts = new Set(['amgdt'])
-    const fallbackReady = new Promise<void>(resolve => {
-      releaseFallback = resolve
+    const defaultReady = new Promise<void>(resolve => {
+      releaseDefault = resolve
     })
-    // Content/style faces resolve at once; the fallback chain stays pending
-    // until the test releases it.
+    const symbolReady = new Promise<void>(resolve => {
+      releaseSymbol = resolve
+    })
+    // Content/style faces resolve at once; default/symbol chains stay pending
+    // until the matching release runs so awaits can be asserted separately.
     requestFonts = vi
       .spyOn(FontManager.instance, 'requestFonts')
       .mockImplementation(async (names: string[]) => {
-        if (names.includes('simkai')) {
-          await fallbackReady
+        const tasks: Promise<void>[] = []
+        if (names.some(name => name.toLowerCase() === 'simkai')) {
+          tasks.push(defaultReady)
+        }
+        if (names.some(name => name.toLowerCase() === 'amgdt')) {
+          tasks.push(symbolReady)
+        }
+        if (tasks.length > 0) {
+          await Promise.all(tasks)
         }
         return []
       })
   })
 
   afterEach(() => {
-    releaseFallback()
+    releaseDefault()
+    releaseSymbol()
     requestFonts.mockRestore()
     FontManager.instance.awaitFontsBeforeDraw = false
   })
 
-  const drawSettles = async (text: string) => {
+  const drawSettles = async (
+    text: string,
+    style: typeof minimalTextStyle = minimalTextStyle
+  ) => {
     const mtext = new MText(
       { ...minimalMTextData, text },
-      minimalTextStyle,
+      style,
       new DefaultStyleManager(),
       FontManager.instance,
       createDefaultColorSettings()
@@ -798,7 +836,7 @@ describe('MText.asyncDraw fallback-chain gating', () => {
     for (let i = 0; i < 10; i++) {
       await Promise.resolve()
     }
-    return { settled: () => settled, draw }
+    return { settled: () => settled, draw, mtext }
   }
 
   it('does not wait for the default preset when the text is ASCII', async () => {
@@ -813,7 +851,13 @@ describe('MText.asyncDraw fallback-chain gating', () => {
   it('waits for the default preset when no own face covers the text', async () => {
     const { settled, draw } = await drawSettles('\\fArial|图层')
     expect(settled()).toBe(false)
-    releaseFallback()
+    // Symbol preset alone must not finish a CJK-default await.
+    releaseSymbol()
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve()
+    }
+    expect(settled()).toBe(false)
+    releaseDefault()
     await draw
     expect(settled()).toBe(true)
   })
@@ -821,9 +865,75 @@ describe('MText.asyncDraw fallback-chain gating', () => {
   it('waits for the default preset when CJK arrives via \\U+ escapes', async () => {
     const { settled, draw } = await drawSettles('\\fArial|\\U+56FE\\U+5C42')
     expect(settled()).toBe(false)
-    releaseFallback()
+    releaseDefault()
     await draw
     expect(settled()).toBe(true)
+  })
+
+  it('awaits only symbol fonts for %%c without blocking on the CJK preset', async () => {
+    const { settled, draw } = await drawSettles('\\fArial|%%c 12.5')
+    expect(settled()).toBe(false)
+    // Releasing the CJK preset alone must not finish the draw.
+    releaseDefault()
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve()
+    }
+    expect(settled()).toBe(false)
+    releaseSymbol()
+    await draw
+    expect(settled()).toBe(true)
+  })
+
+  it('awaits only symbol fonts for literal diameter / degree glyphs', async () => {
+    const { settled, draw } = await drawSettles('\\fArial|∅ 12.5°')
+    expect(settled()).toBe(false)
+    releaseDefault()
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve()
+    }
+    expect(settled()).toBe(false)
+    releaseSymbol()
+    await draw
+    expect(settled()).toBe(true)
+  })
+
+  it('keeps style bigfont in the coverage scan after the first draw', async () => {
+    const style = {
+      ...minimalTextStyle,
+      font: 'txt',
+      bigFont: 'gbcbig'
+    }
+    const hasChar = vi.fn((char: string) => /[\u4e00-\u9fff]/.test(char))
+    ;(FontManager.instance as any).loadedFontMap.set(
+      'gbcbig',
+      createFakeFont({ hasChar })
+    )
+    ;(FontManager.instance as any).loadedFontMap.set(
+      'txt',
+      createFakeFont({ hasChar: vi.fn().mockReturnValue(false) })
+    )
+    ;(FontManager.instance as any).loadedFontMap.set(
+      'arial',
+      createFakeFont({ hasChar: vi.fn().mockReturnValue(false) })
+    )
+
+    // Inline face does not cover CJK; style bigfont does. After the first
+    // draw, style faces drop out of the request list — coverage must still
+    // see gbcbig or the memo would latch onto awaiting simkai (which this
+    // test never releases).
+    const { settled, draw, mtext } = await drawSettles('\\fArial|图层', style)
+    expect(settled()).toBe(true)
+    await draw
+
+    let secondSettled = false
+    const second = mtext.asyncDraw().then(() => {
+      secondSettled = true
+    })
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve()
+    }
+    expect(secondSettled).toBe(true)
+    await second
   })
 
   it('still requests the default preset in the background under lazy draw', async () => {
@@ -833,7 +943,8 @@ describe('MText.asyncDraw fallback-chain gating', () => {
     expect(requestFonts).toHaveBeenCalledWith(
       expect.arrayContaining(['simkai', 'amgdt'])
     )
-    releaseFallback()
+    releaseDefault()
+    releaseSymbol()
     await draw
   })
 })

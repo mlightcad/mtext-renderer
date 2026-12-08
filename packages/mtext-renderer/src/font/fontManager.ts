@@ -102,10 +102,11 @@ export class FontManager {
   /**
    * When true, {@link MText.asyncDraw} / {@link Shape.asyncDraw} wait for fonts
    * referenced by the content and style to finish loading before building
-   * geometry. Under {@link lazyFontLoading}, the default/symbol fallback chain
-   * is awaited only when {@link needsFallbackFor} says the text needs it;
-   * otherwise it is requested in the background. Redraw on
-   * {@link events.fontLoaded} if late faces are needed for the final glyphs.
+   * geometry. Under {@link lazyFontLoading}, {@link defaultFonts} are awaited
+   * only when {@link needsFallbackFor} says the text needs them, and
+   * {@link symbolFonts} only when the text has `%%c`/`%%d`/`%%p` (or literal
+   * substitutes); otherwise each chain is requested in the background. Redraw
+   * on {@link events.fontLoaded} if late faces are needed for the final glyphs.
    *
    * Has no effect when {@link lazyFontLoading} is false (draw already awaits).
    */
@@ -283,19 +284,28 @@ export class FontManager {
   }
 
   /**
-   * Whether `text` needs a face from {@link getFontsToLoad} that is not in
+   * Whether `text` needs a face from {@link defaultFonts} that is not in
    * `fontNames` to draw every character.
    *
-   * Lets a draw wait on the fallback chain only when it will really be used:
+   * Lets a draw wait on the default preset only when it will really be used:
    * text fully covered by its own content/style faces (a Latin drawing, or a
-   * CJK style naming a CJK face) never blocks on the default preset. ASCII is
+   * CJK style naming a CJK face) never blocks on the CJK chain. ASCII is
    * assumed to be covered, so only characters above U+007F are scanned.
+   * Callers should pass `skipChar` for glyphs resolved via
+   * {@link symbolFonts} (e.g. `∅` / `°` / `±`) so those do not force a
+   * default-preset await.
    *
-   * @param text - Text content to scan
+   * @param text - Text content to scan (escapes already expanded)
    * @param fontNames - Content and style face names already loaded/awaited
+   * @param options.skipChar - Return true to ignore a character for this check
    * @returns True when at least one non-ASCII character is not covered
    */
-  needsFallbackFor(text: string, fontNames: readonly string[]): boolean {
+  needsFallbackFor(
+    text: string,
+    fontNames: readonly string[],
+    options?: { skipChar?: (char: string) => boolean }
+  ): boolean {
+    const skipChar = options?.skipChar
     let hasWide = false
     for (let i = 0; i < text.length; i++) {
       if (text.charCodeAt(i) > 0x7f) {
@@ -315,6 +325,9 @@ export class FontManager {
     }
     for (const char of text) {
       if (char.charCodeAt(0) <= 0x7f) {
+        continue
+      }
+      if (skipChar?.(char)) {
         continue
       }
       let covered = false
