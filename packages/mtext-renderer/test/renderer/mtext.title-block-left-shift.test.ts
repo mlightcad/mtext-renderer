@@ -13,7 +13,7 @@ import {
   TextStyle
 } from '../../src/renderer/types'
 
-const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data@main/fonts/'
 const LOCAL_FONT_DIRS = [
   path.resolve('/Users/leaf/Documents/code/cad-data/fonts'),
   path.resolve(

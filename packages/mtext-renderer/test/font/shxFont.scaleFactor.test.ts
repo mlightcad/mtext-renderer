@@ -8,7 +8,7 @@ import { FontFactory } from '../../src/font/fontFactory'
 import { FontManager } from '../../src/font/fontManager'
 import { ShxFont } from '../../src/font/shxFont'
 
-const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data@main/fonts/'
 
 const LOCAL_FONT_DIRS = [
   join(process.cwd(), '../../../cad-data/fonts'),

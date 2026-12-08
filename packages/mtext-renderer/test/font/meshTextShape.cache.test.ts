@@ -7,21 +7,16 @@ import {
   isMeshGlyphGeometry,
   MESH_GLYPH_CACHE_SIZE
 } from '../../src/font/meshGlyphGeometry'
-
-const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+import { loadBenchmarkFontBuffer } from '../perf/helpers/loadBenchmarkFont'
 
 let meshFont: MeshFont
 
 beforeAll(async () => {
   // AIGDT is small and already used by other mesh font tests (simsun is too large for CI).
-  const response = await fetch(FONT_BASE + 'AIGDT.ttf')
-  if (!response.ok) {
-    throw new Error(`Failed to fetch AIGDT.ttf: ${response.status}`)
-  }
   const fontData: FontData = {
     name: 'aigdt',
     type: 'mesh',
-    data: await response.arrayBuffer(),
+    data: await loadBenchmarkFontBuffer('AIGDT.ttf'),
     alias: ['aigdt']
   }
   meshFont = FontFactory.instance.createFont(fontData) as MeshFont

@@ -384,6 +384,26 @@ export class MText extends THREE.Object3D {
       }
     }
 
+    // Sliced mesh faces lay out from manifest metrics but fetch outlines per
+    // Unicode slice. When the draw awaits fonts, also await the slices this
+    // text needs so the first paint has real glyphs instead of a redraw.
+    // Expand \U+ / %% escapes first — raw MTEXT is mostly ASCII otherwise.
+    const glyphs = this._fontManager.requestGlyphs(
+      this.drawableText(),
+      this.glyphFontNames()
+    )
+    if (glyphs) {
+      if (awaitFonts) {
+        if (TextRenderProfiler.enabled) {
+          await TextRenderProfiler.timeAsync('requestFontsMs', () => glyphs)
+        } else {
+          await glyphs
+        }
+      } else {
+        void glyphs.catch(() => undefined)
+      }
+    }
+
     this.syncDraw()
   }
 
@@ -407,9 +427,9 @@ export class MText extends THREE.Object3D {
 
   /**
    * Text with `\U+XXXX` and percent stroke codes expanded the same way
-   * {@link loadMText} does before layout, so fallback scans see the characters
-   * that will actually be drawn. Named `%%c` / `%%d` / `%%p` tokens stay as-is
-   * for the parser's percent-symbol path.
+   * {@link loadMText} does before layout, so fallback / slice scans see the
+   * characters that will actually be drawn. Named `%%c` / `%%d` / `%%p`
+   * tokens stay as-is for the parser's percent-symbol path.
    */
   private drawableText(): string {
     return expandUnicodeEscapes(
@@ -485,6 +505,15 @@ export class MText extends THREE.Object3D {
       }
     }
     return this._needsSymbolFallbackFonts
+  }
+
+  /**
+   * Style and inline font names whose glyph slices this text may need.
+   */
+  private glyphFontNames(): string[] {
+    const names = this._contentFontNames ? this._contentFontNames.slice() : []
+    names.push(...this.styleFontNames())
+    return names
   }
 
   /**

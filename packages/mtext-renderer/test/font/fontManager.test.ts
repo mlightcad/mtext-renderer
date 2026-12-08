@@ -8,8 +8,13 @@ vi.mock('../../src/cache', () => ({
       delete: vi.fn().mockResolvedValue(undefined),
       getAll: vi.fn().mockResolvedValue([]),
       find: vi.fn().mockResolvedValue(undefined),
-      has: vi.fn().mockResolvedValue(false)
-    }
+      has: vi.fn().mockResolvedValue(false),
+      getSlice: vi.fn().mockResolvedValue(undefined),
+      setSlice: vi.fn().mockResolvedValue(undefined),
+      deleteFontSlices: vi.fn().mockResolvedValue(undefined)
+    },
+    sliceKey: (fontName: string, buildId: string, index: number) =>
+      `${fontName}:${buildId}:${index}`
   }
 }))
 
@@ -1027,6 +1032,59 @@ describe('FontManager', () => {
       'https://cdn.example.com/fonts/ghost.shx'
     )
     expect(FontManager.instance.isFontLoaded('ghost')).toBe(true)
+    expect(statuses[0].status).toBe('Success')
+  })
+
+  it('drops a sliced IndexedDB entry when falling back to the whole program', async () => {
+    const manager = FontManager.instance as any
+    manager.enableSlicedFonts = false
+    const buffer = new ArrayBuffer(8)
+    const font = createFakeFont({ names: new Set(['simsun']), type: 'mesh' })
+    manager.loader = {
+      loadAsync: vi.fn().mockResolvedValue(buffer)
+    }
+    vi.mocked(FontCacheManager.instance.get).mockResolvedValue({
+      name: 'simsun',
+      alias: ['simsun', '宋体'],
+      type: 'mesh' as const,
+      data: new ArrayBuffer(16),
+      sliced: {
+        version: 1,
+        id: 'stale-build',
+        manifest: 'simsun/manifest.bin.gz',
+        slices: 'simsun/s{nn}.ttf.gz',
+        count: 2
+      }
+    })
+    vi.mocked(FontFactory.instance.createFont).mockReturnValue(font as any)
+
+    const statuses = await FontManager.instance.loadFonts({
+      name: ['simsun', '宋体'],
+      file: 'simsun.woff',
+      type: 'mesh',
+      url: 'https://cdn.example.com/fonts/simsun.woff',
+      sliced: {
+        version: 1,
+        id: 'new-build',
+        manifest: 'simsun/manifest.bin.gz',
+        slices: 'simsun/s{nn}.ttf.gz',
+        count: 2
+      }
+    })
+
+    expect(FontCacheManager.instance.delete).toHaveBeenCalledWith('simsun')
+    expect(FontFactory.instance.createFont).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'simsun',
+        data: buffer
+      })
+    )
+    const created = vi.mocked(FontFactory.instance.createFont).mock.calls[0][0]
+    expect(created.sliced).toBeUndefined()
+    expect(manager.loader.loadAsync).toHaveBeenCalledWith(
+      'https://cdn.example.com/fonts/simsun.woff'
+    )
+    expect(FontManager.instance.isFontLoaded('simsun')).toBe(true)
     expect(statuses[0].status).toBe('Success')
   })
 

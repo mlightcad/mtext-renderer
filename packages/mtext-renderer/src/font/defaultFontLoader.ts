@@ -1,6 +1,7 @@
 import { getFileNameWithoutExtension } from '../common'
 import { FontInfo, FontLoader, FontLoadStatus } from './fontLoader'
 import { FontManager } from './fontManager'
+import { resolveSlicedFontUrls } from './fontSlices'
 
 /**
  * Default implementation of the FontLoader interface.
@@ -322,6 +323,9 @@ export class DefaultFontLoader implements FontLoader {
 
     fonts.forEach(font => {
       font.url = baseUrl + font.file
+      // Sliced faces (manifest + Unicode slices) resolve against the same
+      // base; FontManager falls back to `url` when the layout is unknown.
+      resolveSlicedFontUrls(font.sliced, baseUrl)
     })
     this._avaiableFonts = fonts
     this.buildFontMap()

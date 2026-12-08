@@ -6,7 +6,7 @@ import { FontManager } from '../../src/font/fontManager'
 import { MeshFont } from '../../src/font/meshFont'
 import { ShxFont } from '../../src/font/shxFont'
 
-const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data@main/fonts/'
 
 async function loadFont(
   name: string,

@@ -3,6 +3,7 @@
 # compiled output
 docs/*
 !docs/text-render-performance.md
+!docs/sliced-mesh-fonts.md
 dist
 lib
 tmp

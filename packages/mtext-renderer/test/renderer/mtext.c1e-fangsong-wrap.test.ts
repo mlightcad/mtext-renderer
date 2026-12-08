@@ -19,7 +19,7 @@ const LOCAL_SIMFANG_CANDIDATES = [
   ),
   path.resolve('D:/code/cad-data/fonts/simfang.woff')
 ]
-const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data@main/fonts/'
 
 async function loadSimfangFont(): Promise<void> {
   let data: ArrayBuffer | undefined

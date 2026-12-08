@@ -18,6 +18,7 @@ function makeReport(
     workers: [],
     indexedDbFontCache: {
       fontCount: 0,
+      sliceCount: 0,
       totalBytes: 0,
       fonts: []
     },
@@ -31,7 +32,9 @@ describe('formatMemoryUsageReport', () => {
     expect(text).toContain('mtext-renderer memory estimate')
     expect(text).toContain('main: 1 KB')
     expect(text).toContain('workers: (none)')
-    expect(text).toContain('indexedDbFontCache (not in total): 0 fonts')
+    expect(text).toContain(
+      'indexedDbFontCache (not in total): 0 fonts, 0 slices'
+    )
   })
 
   it('formats worker and font details', () => {
@@ -66,6 +69,7 @@ describe('formatMemoryUsageReport', () => {
         ],
         indexedDbFontCache: {
           fontCount: 1,
+          sliceCount: 0,
           totalBytes: 2048,
           fonts: [{ name: 'romans', type: 'shx', bytes: 2048 }]
         }
