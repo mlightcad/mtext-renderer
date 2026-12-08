@@ -23,6 +23,7 @@ import {
 } from './mtextLayoutCache'
 import { MTextFormatOptions, MTextProcessor } from './mtextProcessor'
 import { expandPercentControlCodes } from './percentControlCodes'
+import { getLiteralPercentSymbolData } from './shxSymbolControlCodes'
 import { StyleManager } from './styleManager'
 import {
   CharBox,
@@ -147,6 +148,15 @@ export class MText extends THREE.Object3D {
    * Avoids re-parsing control codes on every {@link asyncDraw}.
    */
   private _contentFontNames: string[] | undefined
+  /**
+   * Memo for {@link needsDefaultFallbackFonts}. `undefined` until first scan;
+   * sticky thereafter so open paths do not rescan tens of thousands of times.
+   */
+  private _needsDefaultFallbackFonts: boolean | undefined
+  /**
+   * Memo for {@link needsSymbolFallbackFonts}. `undefined` until first scan.
+   */
+  private _needsSymbolFallbackFonts: boolean | undefined
 
   /** Raw mtext data to draw on demand */
   private _mtextData: MTextData
@@ -251,53 +261,56 @@ export class MText extends THREE.Object3D {
         MText.getFonts(this._mtextData.text || '', true)
       )
     }
-    const fonts = this._contentFontNames.slice()
+    const contentFonts = this._contentFontNames.slice()
+    const styleFonts = this.styleFontNames()
 
-    // Determine fonts used in font style (retry on later draws if preload throws)
-    if (!this._fontsInStyleLoaded) {
-      if (this._style.font) {
-        const fontName = this.getFontName(this._style.font)
-        if (fontName) fonts.push(fontName)
-      }
-      if (this._style.bigFont) {
-        const fontName = this.getFontName(this._style.bigFont)
-        if (fontName) fonts.push(fontName)
-      }
-      if (this._style.extendedFont) {
-        const fontName = this.getFontName(this._style.extendedFont)
-        if (fontName) fonts.push(fontName)
-      }
-    }
+    // Request style faces until they are actually registered; still pass them
+    // into coverage scans after that so a CJK bigfont is not "forgotten".
+    const fontsToRequest = [
+      ...new Set([
+        ...contentFonts,
+        ...(this._fontsInStyleLoaded ? [] : styleFonts)
+      ])
+    ]
+    const fontsForCoverage = [...new Set([...contentFonts, ...styleFonts])]
 
     const awaitFonts =
       options?.awaitFonts ??
       (!this._fontManager.lazyFontLoading ||
         this._fontManager.awaitFontsBeforeDraw)
 
-    // Await only content/style fonts so open-time draws do not block on the
-    // full default/symbol preset (e.g. simsun+hztxt) when the drawing never
-    // needs those faces. Kick fallbacks off in the background; consumers that
-    // redraw on FontManager.events.fontLoaded (or call regen) pick up glyphs
-    // that resolve only via symbolFonts / defaultFonts (e.g. U+2205 → amgdt).
-    const fontsToRequest = [...new Set(fonts)]
+    // Await content/style fonts first. Under awaitFontsBeforeDraw, also await
+    // only the fallback subset this text needs (default vs symbol) so Latin
+    // drawings never stall on the CJK preset, and %%c never stalls on it
+    // either. Unused faces stay fire-and-forget; hosts that redraw on
+    // FontManager.events.fontLoaded pick them up.
     // Skip faces already loaded or session-settled (FailedToLoad / NotFound)
     // so open-time draws do not re-await the loader tens of thousands of times.
     const pendingFonts = fontsToRequest.filter(name =>
       this._fontManager.needsFontLoad(name)
     )
     const requested = new Set(fontsToRequest.map(name => name.toLowerCase()))
-    const fallbackFonts = this._fontManager
-      .getFontsToLoad()
-      .filter(name => !requested.has(name.toLowerCase()))
+    const defaultFallbackFonts = [...this._fontManager.defaultFonts].filter(
+      name => !requested.has(name.toLowerCase())
+    )
+    const symbolFallbackFonts = [...this._fontManager.symbolFonts].filter(
+      name => !requested.has(name.toLowerCase())
+    )
+    const fallbackFonts = [
+      ...new Set([...defaultFallbackFonts, ...symbolFallbackFonts])
+    ]
 
     if (this._fontManager.lazyFontLoading) {
       if (fontsToRequest.length > 0) {
         // Schedule unused preset faces in the background only when this draw
         // actually waits on content/style fonts — empty first draws should not
         // pull the whole default chain.
-        if (awaitFonts && pendingFonts.length > 0 && fallbackFonts.length > 0) {
-          void this._fontManager.requestFonts(fallbackFonts)
-        }
+        // Overlap the fallback chain with content/style loads when we will
+        // await those faces; otherwise kick it off after (or instead).
+        const fallbackRequest =
+          awaitFonts && pendingFonts.length > 0 && fallbackFonts.length > 0
+            ? this._fontManager.requestFonts(fallbackFonts)
+            : undefined
         if (awaitFonts && pendingFonts.length > 0) {
           // Skip await entirely when every face is already resident — avoids a
           // microtask per MTEXT on large drawings (10k+ entities).
@@ -310,6 +323,40 @@ export class MText extends THREE.Object3D {
           }
         } else if (!awaitFonts) {
           void this._fontManager.requestFonts(fontsToRequest)
+        }
+        // Await only the fallback subset this draw needs. requestFonts
+        // dedupes in-flight loads, so awaiting symbol faces alone returns
+        // once amgdt is ready even if simkai is still fetching in the
+        // overlapped full-chain request.
+        const awaitFallbackFonts = this.fallbackFontsToAwait(
+          fontsForCoverage,
+          defaultFallbackFonts,
+          symbolFallbackFonts
+        )
+        if (awaitFonts && awaitFallbackFonts.length > 0) {
+          const wait = () => this._fontManager.requestFonts(awaitFallbackFonts)
+          if (TextRenderProfiler.enabled) {
+            await TextRenderProfiler.timeAsync('requestFontsMs', wait)
+          } else {
+            await wait()
+          }
+          if (!fallbackRequest && fallbackFonts.length > 0) {
+            const remainder = fallbackFonts.filter(
+              name =>
+                !awaitFallbackFonts.some(
+                  awaited => awaited.toLowerCase() === name.toLowerCase()
+                )
+            )
+            if (remainder.length > 0) {
+              void this._fontManager
+                .requestFonts(remainder)
+                .catch(() => undefined)
+            }
+          }
+        } else if (fallbackFonts.length > 0) {
+          const pending =
+            fallbackRequest ?? this._fontManager.requestFonts(fallbackFonts)
+          void pending.catch(() => undefined)
         }
       }
     } else if (pendingFonts.length > 0 || fallbackFonts.length > 0) {
@@ -328,23 +375,116 @@ export class MText extends THREE.Object3D {
     // Only mark style fonts handled once they are actually registered.
     // Otherwise a FailedToLoad / NotFound on first open (CDN race, stale
     // fonts.json) permanently skips re-requesting `malgun` and Hangul stays '?'.
-    if (fonts.length > 0) {
-      const styleNames = [
-        this._style.font ? this.getFontName(this._style.font) : undefined,
-        this._style.bigFont ? this.getFontName(this._style.bigFont) : undefined,
-        this._style.extendedFont
-          ? this.getFontName(this._style.extendedFont)
-          : undefined
-      ].filter((name): name is string => !!name)
-      const styleFontsReady =
-        styleNames.length === 0 ||
-        styleNames.every(name => this._fontManager.isFontLoaded(name))
+    if (styleFonts.length > 0) {
+      const styleFontsReady = styleFonts.every(name =>
+        this._fontManager.isFontLoaded(name)
+      )
       if (styleFontsReady) {
         this._fontsInStyleLoaded = true
       }
     }
 
     this.syncDraw()
+  }
+
+  /** Style primary / big / extended face names for load + coverage scans. */
+  private styleFontNames(): string[] {
+    const names: string[] = []
+    if (this._style.font) {
+      const fontName = this.getFontName(this._style.font)
+      if (fontName) names.push(fontName)
+    }
+    if (this._style.bigFont) {
+      const fontName = this.getFontName(this._style.bigFont)
+      if (fontName) names.push(fontName)
+    }
+    if (this._style.extendedFont) {
+      const fontName = this.getFontName(this._style.extendedFont)
+      if (fontName) names.push(fontName)
+    }
+    return names
+  }
+
+  /**
+   * Text with `\U+XXXX` and percent stroke codes expanded the same way
+   * {@link loadMText} does before layout, so fallback scans see the characters
+   * that will actually be drawn. Named `%%c` / `%%d` / `%%p` tokens stay as-is
+   * for the parser's percent-symbol path.
+   */
+  private drawableText(): string {
+    return expandUnicodeEscapes(
+      expandPercentControlCodes(this._mtextData.text || '')
+    )
+  }
+
+  /**
+   * Fallback face names this draw should await under
+   * {@link FontManager.awaitFontsBeforeDraw}. Default and symbol chains are
+   * gated separately so Latin `%%c` never blocks on the CJK preset.
+   */
+  private fallbackFontsToAwait(
+    fontsForCoverage: readonly string[],
+    defaultFallbackFonts: readonly string[],
+    symbolFallbackFonts: readonly string[]
+  ): string[] {
+    const names: string[] = []
+    if (
+      this.needsDefaultFallbackFonts(fontsForCoverage) &&
+      defaultFallbackFonts.some(name => this._fontManager.needsFontLoad(name))
+    ) {
+      names.push(...defaultFallbackFonts)
+    }
+    if (
+      this.needsSymbolFallbackFonts() &&
+      symbolFallbackFonts.some(name => this._fontManager.needsFontLoad(name))
+    ) {
+      for (const name of symbolFallbackFonts) {
+        if (!names.some(n => n.toLowerCase() === name.toLowerCase())) {
+          names.push(name)
+        }
+      }
+    }
+    return names.filter(name => this._fontManager.needsFontLoad(name))
+  }
+
+  /**
+   * Whether this text needs a {@link FontManager.defaultFonts} face, i.e. it
+   * contains a non-symbol character none of its content/style faces can draw.
+   * Memoized because open paths call {@link asyncDraw} tens of thousands of
+   * times.
+   */
+  private needsDefaultFallbackFonts(fontNames: readonly string[]): boolean {
+    if (this._needsDefaultFallbackFonts === undefined) {
+      this._needsDefaultFallbackFonts = this._fontManager.needsFallbackFor(
+        this.drawableText(),
+        fontNames,
+        { skipChar: char => getLiteralPercentSymbolData(char) != null }
+      )
+    }
+    return this._needsDefaultFallbackFonts
+  }
+
+  /**
+   * Whether this text needs a {@link FontManager.symbolFonts} face for `%%c` /
+   * `%%d` / `%%p` / `%%nnn` or their literal Unicode substitutes.
+   */
+  private needsSymbolFallbackFonts(): boolean {
+    if (this._needsSymbolFallbackFonts === undefined) {
+      const raw = this._mtextData.text || ''
+      if (/%%(?:[cdp]|\d+)/i.test(raw)) {
+        this._needsSymbolFallbackFonts = true
+      } else {
+        let needs = false
+        for (const char of this.drawableText()) {
+          if (getLiteralPercentSymbolData(char)) {
+            needs = true
+            break
+          }
+        }
+        this._needsSymbolFallbackFonts = needs
+      }
+    }
+    return this._needsSymbolFallbackFonts
   }
 
   /**
