@@ -93,7 +93,10 @@ export interface IsolateMemoryStats {
  * Collecting these stats loads font blobs into the JS heap temporarily.
  */
 export interface IndexedDbFontCacheStats {
+  /** Entries in the `fonts` store (whole programs or sliced manifests). */
   fontCount: number
+  /** Entries in the dedicated `fontSlices` store. */
+  sliceCount: number
   totalBytes: number
   fonts: Array<{
     name: string

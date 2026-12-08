@@ -72,7 +72,7 @@ export function formatMemoryUsageReport(report: MemoryUsageReport): string {
 
   const idb = report.indexedDbFontCache
   lines.push(
-    `indexedDbFontCache (not in total): ${idb.fontCount} fonts, ${formatBytes(idb.totalBytes)}`
+    `indexedDbFontCache (not in total): ${idb.fontCount} fonts, ${idb.sliceCount} slices, ${formatBytes(idb.totalBytes)}`
   )
   for (const font of idb.fonts) {
     lines.push(`  ${font.name} [${font.type}]: ${formatBytes(font.bytes)}`)

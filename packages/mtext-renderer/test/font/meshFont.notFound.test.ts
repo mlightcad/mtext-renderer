@@ -4,7 +4,7 @@ import { FontData } from '../../src/font/font'
 import { FontFactory } from '../../src/font/fontFactory'
 import { MeshFont } from '../../src/font/meshFont'
 
-const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data@main/fonts/'
 
 async function loadMeshFont(name: string, file: string): Promise<MeshFont> {
   const response = await fetch(FONT_BASE + file)

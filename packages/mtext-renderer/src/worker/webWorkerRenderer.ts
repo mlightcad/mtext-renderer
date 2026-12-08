@@ -117,6 +117,13 @@ type SetAwaitFontsBeforeDrawMessage = WorkerMessageBase<
   }
 >
 
+type SetEnableSlicedFontsMessage = WorkerMessageBase<
+  'setEnableSlicedFonts',
+  {
+    enabled: boolean
+  }
+>
+
 type SetMissedFontsMessage = WorkerMessageBase<
   'setMissedFonts',
   {
@@ -137,6 +144,7 @@ type WorkerMessageTyped =
   | SetDefaultFontsMessage
   | SetLazyFontLoadingMessage
   | SetAwaitFontsBeforeDrawMessage
+  | SetEnableSlicedFontsMessage
   | SetMissedFontsMessage
   | SetTextRenderProfilerMessage
   | SetFontUrlMessage
@@ -191,6 +199,13 @@ type SetAwaitFontsBeforeDrawResponse = WorkerResponseBase<
   }
 >
 
+type SetEnableSlicedFontsResponse = WorkerResponseBase<
+  'setEnableSlicedFonts',
+  {
+    enabled: boolean
+  }
+>
+
 type SetMissedFontsResponse = WorkerResponseBase<
   'setMissedFonts',
   {
@@ -228,6 +243,7 @@ type WorkerResponseTyped =
   | SetDefaultFontsResponse
   | SetLazyFontLoadingResponse
   | SetAwaitFontsBeforeDrawResponse
+  | SetEnableSlicedFontsResponse
   | SetFontUrlResponse
   | SetMissedFontsResponse
   | SetTextRenderProfilerResponse
@@ -642,6 +658,20 @@ export class WebWorkerRenderer implements MTextBaseRenderer {
       SetAwaitFontsBeforeDrawResponse
     >({
       type: 'setAwaitFontsBeforeDraw',
+      data: { enabled }
+    })
+  }
+
+  /**
+   * Mirrors {@link FontManager.enableSlicedFonts} into every worker isolate.
+   */
+  async setEnableSlicedFonts(enabled: boolean): Promise<void> {
+    FontManager.instance.enableSlicedFonts = enabled
+    await this.sendMessageToAllWorkers<
+      SetEnableSlicedFontsMessage,
+      SetEnableSlicedFontsResponse
+    >({
+      type: 'setEnableSlicedFonts',
       data: { enabled }
     })
   }

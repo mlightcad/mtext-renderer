@@ -10,6 +10,7 @@ import {
 } from '../memory/types'
 import { BaseFont } from './baseFont'
 import { FontData } from './font'
+import { SlicedFontManifest } from './fontSlices'
 import { computeMeshFontScaleFactor } from './meshFontScaleFactor'
 import { MeshTextShape } from './meshTextShape'
 import { ThreeFont } from './threeFont'
@@ -32,10 +33,79 @@ interface MeshGlyph {
 }
 
 /**
+ * Loads and inflates the glyph slice at `index` of the face.
+ *
+ * Resolves `undefined` when the slice cannot be fetched or parsed; the font
+ * then keeps the manifest-only placeholder for those glyphs.
+ */
+export type SlicedGlyphSliceLoader = (
+  index: number
+) => Promise<ArrayBuffer | undefined>
+
+/**
+ * Data payload of a mesh font served as a metrics manifest plus Unicode
+ * slices. Layout reads every metric from {@link manifest}; outlines arrive
+ * lazily through {@link loadSlice}.
+ */
+export interface SlicedMeshFontData {
+  /** Parsed metrics + code point → slice map. */
+  manifest: SlicedFontManifest
+  /** Loads one gunzipped TrueType slice. */
+  loadSlice: SlicedGlyphSliceLoader
+  /** Bytes of the gzipped manifest, for memory reporting. */
+  manifestBytes?: number
+}
+
+/**
+ * Type guard for {@link SlicedMeshFontData}. Used by the font factory and the
+ * cache so a sliced face is never mistaken for a raw font program.
+ */
+export function isSlicedMeshFontData(
+  data: unknown
+): data is SlicedMeshFontData {
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    (data as SlicedMeshFontData).manifest instanceof SlicedFontManifest &&
+    typeof (data as SlicedMeshFontData).loadSlice === 'function'
+  )
+}
+
+/**
  * Windows Symbol / PDF private-use offset used by GDT TrueType fonts such as
  * AIGDT.ttf. AutoCAD types ASCII `n` but the glyph lives at U+F06E, not U+006E.
  */
 const SYMBOL_FONT_ENCODING_OFFSET = 0xf000
+
+/** Maximum number of glyph outline tokens kept resident per face. */
+const GLYPH_CACHE_SIZE = 4096
+
+/**
+ * Logical glyph store of a sliced face.
+ *
+ * Resident = the outline token came from a parsed slice. Code points that are
+ * only in the manifest keep a placeholder token (advance + bounds, empty
+ * outline) so layout is complete before any slice arrives.
+ */
+interface SlicedState {
+  manifest: SlicedFontManifest
+  loadSlice: SlicedGlyphSliceLoader
+  manifestBytes: number
+  /** Code points of each slice, built on first use. */
+  codesBySlice: Map<number, number[]>
+  /** Parsed slice fonts, keyed by slice index. */
+  sliceFonts: Map<number, OpenTypeFont>
+  /** In-flight slice loads. */
+  inFlight: Map<number, Promise<boolean>>
+  /** Slices that failed to load; not retried to avoid request storms. */
+  failed: Set<number>
+  /** Code points whose real outline is available. */
+  resident: Set<number>
+  /** Slices whose placeholders were drawn before the outlines arrived. */
+  drawnPending: Set<number>
+  /** Decompressed slice bytes parsed so far. */
+  parsedBytes: number
+}
 
 /**
  * Represents the data structure for mesh-based fonts.
@@ -69,6 +139,12 @@ export interface MeshFontData extends ThreeFontData {
  * This class extends BaseFont to provide specific functionality for mesh fonts,
  * including character shape generation, scale factor management, and
  * **lazy glyph loading** to reduce memory consumption.
+ *
+ * Two backings are supported:
+ * - a raw font program parsed with opentype.js (legacy `.woff` / `.ttf`), and
+ * - a sliced face (see {@link SlicedMeshFontData}): metrics come from the
+ *   manifest, outlines from lazily fetched slices. Layout is identical in both
+ *   modes because advances live in the manifest.
  */
 export class MeshFont extends BaseFont {
   /** Scale factor used to adjust the size of characters */
@@ -80,11 +156,24 @@ export class MeshFont extends BaseFont {
   /** The parsed font data */
   public readonly data: MeshFontData
 
+  /**
+   * Invoked after a glyph slice is parsed. `drawnWhilePending` is true when a
+   * draw already laid out placeholders from that slice, so text built from
+   * it is missing outlines and must be redrawn.
+   */
+  public onGlyphsLoaded?: (
+    font: MeshFont,
+    slice: number,
+    drawnWhilePending: boolean
+  ) => void
+
   /** Internal opentype.js font instance used for on-demand glyph parsing */
-  private readonly opentypeFont: OpenTypeFont
+  private readonly opentypeFont?: OpenTypeFont
+  /** Sliced-face state; undefined for legacy whole-program fonts. */
+  private readonly sliced?: SlicedState
   /** Glyph cache to limit memory usage; eviction removes entries from {@link data.glyphs}. */
   private readonly glyphCache = new LRUCache<string, MeshGlyph>(
-    512,
+    GLYPH_CACHE_SIZE,
     (char, token) => {
       if (this.data.glyphs[char] === token) {
         delete this.data.glyphs[char]
@@ -98,11 +187,25 @@ export class MeshFont extends BaseFont {
    */
   constructor(fontData: FontData) {
     super(fontData)
-    const data = fontData.data as ArrayBuffer
+    const data = fontData.data
     if (data instanceof ArrayBuffer) {
       const parsed = this.parseMeshFont(data)
       this.data = parsed.data
       this.opentypeFont = parsed.font
+    } else if (isSlicedMeshFontData(data)) {
+      this.sliced = {
+        manifest: data.manifest,
+        loadSlice: data.loadSlice,
+        manifestBytes: data.manifestBytes ?? 0,
+        codesBySlice: new Map(),
+        sliceFonts: new Map(),
+        inFlight: new Map(),
+        failed: new Set(),
+        resident: new Set(),
+        drawnPending: new Set(),
+        parsedBytes: 0
+      }
+      this.data = this.createSlicedFontData(data.manifest)
     } else {
       throw new Error(
         'Invalid font cache data. Please remove font cache database named \'mlightcad\' in IndexedDB and try again!'
@@ -110,6 +213,13 @@ export class MeshFont extends BaseFont {
     }
 
     this.font = new ThreeFont(this.data)
+  }
+
+  /**
+   * Whether this face is served as a manifest plus glyph slices.
+   */
+  get hasSlicedGlyphs(): boolean {
+    return this.sliced != null
   }
 
   /**
@@ -145,6 +255,27 @@ export class MeshFont extends BaseFont {
     }
 
     return { font, data: meshData }
+  }
+
+  /**
+   * Builds {@link MeshFontData} from a sliced-face manifest. Mirrors
+   * {@link parseMeshFont} so text layout is identical to the whole-font path.
+   */
+  private createSlicedFontData(manifest: SlicedFontManifest): MeshFontData {
+    const scaleFactor =
+      manifest.capHeight > 0 ? manifest.unitsPerEm / manifest.capHeight : 1
+    return {
+      glyphs: {},
+      familyName: manifest.familyName,
+      ascender: manifest.ascender,
+      descender: manifest.descender,
+      underlinePosition: manifest.underlinePosition,
+      underlineThickness: manifest.underlineThickness,
+      boundingBox: manifest.boundingBox,
+      resolution: manifest.unitsPerEm || 1000,
+      scaleFactor,
+      original_font_information: {}
+    }
   }
 
   /**
@@ -194,6 +325,10 @@ export class MeshFont extends BaseFont {
    * @returns True if this font contains glyph of the specified character. Otherwise, return false.
    */
   hasChar(char: string): boolean {
+    if (this.sliced) {
+      const code = char.codePointAt(0)
+      return code != null && this.sliced.manifest.has(code)
+    }
     return this.opentypeHasGlyph(char)
   }
 
@@ -207,6 +342,32 @@ export class MeshFont extends BaseFont {
   }
 
   /**
+   * Advance width of a character in font units, or `undefined` when the face
+   * lacks it. Sliced faces answer from the manifest, so callers can lay text
+   * out before any outline is downloaded.
+   */
+  getAdvanceWidth(char: string): number | undefined {
+    if (this.sliced) {
+      const code = char.codePointAt(0)
+      return code == null ? undefined : this.sliced.manifest.advanceOf(code)
+    }
+    return this.data.glyphs[char]?.ha
+  }
+
+  /**
+   * Whether the outline of `char` is available. Sliced faces return false for
+   * code points that only have manifest metrics, so the geometry cache is not
+   * polluted with empty shells that would survive the slice arriving.
+   */
+  isGlyphResident(char: string): boolean {
+    if (!this.sliced) {
+      return this.data.glyphs[char] != null
+    }
+    const code = char.codePointAt(0)
+    return code != null && this.sliced.resident.has(code)
+  }
+
+  /**
    * Loads glyph data lazily when requested.
    * Parsed glyphs are cached in an LRU cache to limit memory usage.
    * @param char - The character whose glyph should be loaded
@@ -216,6 +377,11 @@ export class MeshFont extends BaseFont {
     if (existing) {
       // Touch LRU so frequently used glyphs stay resident.
       this.glyphCache.get(char)
+      return
+    }
+
+    if (this.sliced) {
+      this._loadSlicedGlyphIfNeeded(char)
       return
     }
 
@@ -233,29 +399,10 @@ export class MeshFont extends BaseFont {
 
     const load = () => {
       const lookupChar = this.opentypeLookupChar(char)
-      const glyph = this.opentypeFont.charToGlyph(lookupChar)
+      const glyph = this.opentypeFont!.charToGlyph(lookupChar)
       if (!glyph || !glyph.path) return
 
-      const round = Math.round
-      const token = {
-        ha: round(glyph.advanceWidth ?? 0),
-        x_min: round(glyph.xMin ?? 0),
-        x_max: round(glyph.xMax ?? 0),
-        o: ''
-      }
-
-      glyph.path.commands.forEach((command: GlyphCommand) => {
-        let t = command.type.toLowerCase()
-        if (t === 'c') t = 'b'
-        token.o += t + ' '
-        if (command.x !== undefined && command.y !== undefined)
-          token.o += round(command.x) + ' ' + round(command.y) + ' '
-        if (command.x1 !== undefined && command.y1 !== undefined)
-          token.o += round(command.x1) + ' ' + round(command.y1) + ' '
-        if (command.x2 !== undefined && command.y2 !== undefined)
-          token.o += round(command.x2) + ' ' + round(command.y2) + ' '
-      })
-
+      const token = MeshFont.buildGlyphToken(glyph)
       this.data.glyphs[char] = token
       this.glyphCache.set(char, token)
     }
@@ -265,6 +412,215 @@ export class MeshFont extends BaseFont {
     } else {
       load()
     }
+  }
+
+  /**
+   * Places a manifest-backed placeholder (or the real outline when its slice
+   * is already parsed) and schedules the slice otherwise.
+   */
+  private _loadSlicedGlyphIfNeeded(char: string) {
+    const state = this.sliced!
+    const { manifest } = state
+    const code = char.codePointAt(0)
+    if (code == null) return
+    const index = manifest.indexOf(code)
+    if (index < 0) return
+
+    const slice = manifest.sliceOf[index]
+    const sliceFont = state.sliceFonts.get(slice)
+    if (sliceFont) {
+      const token = this._buildSlicedToken(sliceFont, code)
+      if (token) {
+        this.data.glyphs[char] = token
+        this.glyphCache.set(char, token)
+        state.resident.add(code)
+        return
+      }
+    }
+
+    // Placeholder: keeps advance, bounds and layout correct while the slice
+    // downloads. MeshTextShape does not cache geometry for non-resident glyphs.
+    const placeholder: MeshGlyph = {
+      ha: manifest.advances[index],
+      x_min: manifest.xMins[index],
+      x_max: manifest.xMaxs[index],
+      o: ''
+    }
+    this.data.glyphs[char] = placeholder
+    this.glyphCache.set(char, placeholder)
+    if (!state.failed.has(slice)) {
+      state.drawnPending.add(slice)
+      void this.requestSlice(slice)
+    }
+  }
+
+  /**
+   * Starts (or joins) the fetch of one glyph slice.
+   */
+  private requestSlice(slice: number): Promise<boolean> {
+    const state = this.sliced!
+    const existing = state.inFlight.get(slice)
+    if (existing) return existing
+    if (state.failed.has(slice)) return Promise.resolve(false)
+
+    const promise = state
+      .loadSlice(slice)
+      .then(bytes => {
+        if (!bytes) {
+          state.failed.add(slice)
+          return false
+        }
+        return this.attachSlice(slice, bytes)
+      })
+      .catch(() => {
+        state.failed.add(slice)
+        return false
+      })
+      .finally(() => {
+        state.inFlight.delete(slice)
+      })
+    state.inFlight.set(slice, promise)
+    return promise
+  }
+
+  /**
+   * Parses a fetched slice and fills the glyph tokens of its code points.
+   * @returns True when the slice yielded at least one glyph.
+   */
+  private attachSlice(slice: number, bytes: ArrayBuffer): boolean {
+    const state = this.sliced!
+    let sliceFont: OpenTypeFont
+    try {
+      sliceFont = parse(bytes)
+      state.parsedBytes += bytes.byteLength
+    } catch {
+      state.failed.add(slice)
+      return false
+    }
+    const drawnWhilePending = state.drawnPending.delete(slice)
+    state.sliceFonts.set(slice, sliceFont)
+
+    let filled = false
+    for (const code of this.codesForSlice(slice)) {
+      const token = this._buildSlicedToken(sliceFont, code)
+      if (!token) continue
+      this.data.glyphs[String.fromCodePoint(code)] = token
+      this.glyphCache.set(String.fromCodePoint(code), token)
+      state.resident.add(code)
+      filled = true
+    }
+    if (filled) {
+      this.onGlyphsLoaded?.(this, slice, drawnWhilePending)
+    }
+    return filled
+  }
+
+  /** Code points stored in `slice`, memoized per face. */
+  private codesForSlice(slice: number): number[] {
+    const state = this.sliced!
+    let codes = state.codesBySlice.get(slice)
+    if (!codes) {
+      codes = state.manifest.codePointsForSlice(slice)
+      state.codesBySlice.set(slice, codes)
+    }
+    return codes
+  }
+
+  /** Builds a glyph token from a parsed slice, or `undefined` when empty. */
+  private _buildSlicedToken(
+    sliceFont: OpenTypeFont,
+    code: number
+  ): MeshGlyph | undefined {
+    const glyph = sliceFont.charToGlyph(String.fromCodePoint(code))
+    if (!glyph || !glyph.path) return undefined
+    const token = MeshFont.buildGlyphToken(glyph)
+    // Metrics come from the manifest, never from the subset: subsets may drop
+    // per-glyph bounds without changing the outline, and layout must match the
+    // whole-font path exactly.
+    const index = this.sliced!.manifest.indexOf(code)
+    if (index >= 0) {
+      token.ha = this.sliced!.manifest.advances[index]
+      token.x_min = this.sliced!.manifest.xMins[index]
+      token.x_max = this.sliced!.manifest.xMaxs[index]
+    }
+    return token
+  }
+
+  /**
+   * Converts an opentype glyph into the token stored in {@link data.glyphs}.
+   */
+  private static buildGlyphToken(glyph: {
+    advanceWidth?: number | null
+    xMin?: number | null
+    xMax?: number | null
+    path: { commands: GlyphCommand[] }
+  }): MeshGlyph {
+    const round = Math.round
+    const token: MeshGlyph = {
+      ha: round(glyph.advanceWidth ?? 0),
+      x_min: round(glyph.xMin ?? 0),
+      x_max: round(glyph.xMax ?? 0),
+      o: ''
+    }
+
+    glyph.path.commands.forEach((command: GlyphCommand) => {
+      let t = command.type.toLowerCase()
+      if (t === 'c') t = 'b'
+      token.o += t + ' '
+      if (command.x !== undefined && command.y !== undefined)
+        token.o += round(command.x) + ' ' + round(command.y) + ' '
+      if (command.x1 !== undefined && command.y1 !== undefined)
+        token.o += round(command.x1) + ' ' + round(command.y1) + ' '
+      if (command.x2 !== undefined && command.y2 !== undefined)
+        token.o += round(command.x2) + ' ' + round(command.y2) + ' '
+    })
+    return token
+  }
+
+  /**
+   * Requests the slices that hold the glyphs of `chars`.
+   *
+   * Layout never depends on this: advances come from the manifest. Await the
+   * result before building geometry when the final outlines matter for the
+   * first paint (drawing open), or ignore it to warm slices in the background.
+   *
+   * @param chars - Characters that may be drawn with this face.
+   * @returns A promise settling once every needed slice is parsed or failed,
+   *   or `undefined` when nothing is missing. Open paths call this per MTEXT,
+   *   so the common all-resident case must not allocate a promise.
+   */
+  requestGlyphs(chars: Iterable<string>): Promise<void> | undefined {
+    const state = this.sliced
+    if (!state) return undefined
+    let waits: Promise<boolean>[] | undefined
+    let requested: Set<number> | undefined
+    for (const char of chars) {
+      const code = char.codePointAt(0)
+      if (code == null || state.resident.has(code)) continue
+      const index = state.manifest.indexOf(code)
+      if (index < 0) continue
+      const slice = state.manifest.sliceOf[index]
+      if (state.sliceFonts.has(slice) || state.failed.has(slice)) continue
+      requested ??= new Set()
+      if (requested.has(slice)) continue
+      requested.add(slice)
+      waits ??= []
+      waits.push(this.requestSlice(slice))
+    }
+    return waits ? Promise.all(waits).then(() => undefined) : undefined
+  }
+
+  /**
+   * Parses a slice that the caller already has (cache warm-up, tests) and
+   * fills its glyphs. No-op for legacy whole-program fonts.
+   *
+   * @param slice - Slice index from the manifest
+   * @param bytes - Gunzipped TrueType slice
+   * @returns True when the slice yielded at least one glyph
+   */
+  addGlyphSlice(slice: number, bytes: ArrayBuffer): boolean {
+    if (!this.sliced || this.sliced.sliceFonts.has(slice)) return false
+    return this.attachSlice(slice, bytes)
   }
 
   /**
@@ -361,9 +717,11 @@ export class MeshFont extends BaseFont {
     for (const key of glyphKeys) {
       outlineStringBytes += estimateStringBytes(this.data.glyphs[key]?.o)
     }
-    const parsedFontEstimatedBytes = Math.round(
-      this.sourceByteLength * MESH_PARSED_FONT_OVERHEAD
-    )
+    // A sliced face never holds the source program; its parsed cost is the
+    // manifest plus the slices fetched so far.
+    const parsedFontEstimatedBytes = this.sliced
+      ? this.sliced.manifestBytes + this.sliced.parsedBytes
+      : Math.round(this.sourceByteLength * MESH_PARSED_FONT_OVERHEAD)
     const estimatedBytes =
       parsedFontEstimatedBytes +
       outlineStringBytes +
@@ -372,7 +730,9 @@ export class MeshFont extends BaseFont {
     return {
       names: Array.from(this.names),
       type: 'mesh',
-      sourceByteLength: this.sourceByteLength,
+      sourceByteLength: this.sliced
+        ? this.sliced.manifestBytes + this.sliced.parsedBytes
+        : this.sourceByteLength,
       parsedFontEstimatedBytes,
       charGeometryCache,
       meshGlyphs: {
@@ -389,6 +749,8 @@ export class MeshFont extends BaseFont {
   dispose(): void {
     this.glyphCache.clear()
     this.data.glyphs = {}
+    this.sliced?.sliceFonts.clear()
+    this.sliced?.resident.clear()
     super.dispose()
   }
 }

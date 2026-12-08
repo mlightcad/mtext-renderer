@@ -3,18 +3,13 @@ import { describe, expect, it } from 'vitest'
 import { FontData } from '../../src/font/font'
 import { FontFactory } from '../../src/font/fontFactory'
 import { MeshFont } from '../../src/font/meshFont'
-
-const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+import { loadBenchmarkFontBuffer } from '../perf/helpers/loadBenchmarkFont'
 
 async function loadMeshFont(name: string, file: string): Promise<MeshFont> {
-  const response = await fetch(FONT_BASE + file)
-  if (!response.ok) {
-    throw new Error(`Failed to fetch ${file}`)
-  }
   const fontData: FontData = {
     name,
     type: 'mesh',
-    data: await response.arrayBuffer(),
+    data: await loadBenchmarkFontBuffer(file),
     alias: [name]
   }
   return FontFactory.instance.createFont(fontData) as MeshFont

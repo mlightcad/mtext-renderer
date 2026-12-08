@@ -63,6 +63,9 @@ function stubWorkerActivation() {
   const setAwaitFontsBeforeDraw = vi
     .spyOn(WebWorkerRenderer.prototype, 'setAwaitFontsBeforeDraw')
     .mockResolvedValue(undefined)
+  const setEnableSlicedFonts = vi
+    .spyOn(WebWorkerRenderer.prototype, 'setEnableSlicedFonts')
+    .mockResolvedValue(undefined)
   const asyncRenderMText = vi
     .spyOn(WebWorkerRenderer.prototype, 'asyncRenderMText')
     .mockResolvedValue({} as never)
@@ -71,6 +74,7 @@ function stubWorkerActivation() {
     setDefaultFonts,
     setLazyFontLoading,
     setAwaitFontsBeforeDraw,
+    setEnableSlicedFonts,
     asyncRenderMText
   }
 }

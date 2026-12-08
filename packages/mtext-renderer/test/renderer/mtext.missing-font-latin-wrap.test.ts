@@ -11,7 +11,7 @@ import {
   TextStyle
 } from '../../src/renderer/types'
 
-const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data@main/fonts/'
 
 async function loadFont(
   name: string,

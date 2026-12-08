@@ -24,6 +24,7 @@ interface WorkerMessage {
     | 'setDefaultFonts'
     | 'setLazyFontLoading'
     | 'setAwaitFontsBeforeDraw'
+    | 'setEnableSlicedFonts'
     | 'setFontUrl'
     | 'setMissedFonts'
     | 'setTextRenderProfiler'
@@ -49,6 +50,7 @@ interface WorkerResponse {
     | 'setDefaultFonts'
     | 'setLazyFontLoading'
     | 'setAwaitFontsBeforeDraw'
+    | 'setEnableSlicedFonts'
     | 'setFontUrl'
     | 'setMissedFonts'
     | 'setTextRenderProfiler'
@@ -225,6 +227,21 @@ self.addEventListener('message', async (event: MessageEvent<WorkerMessage>) => {
           id,
           success: true,
           data: { enabled: fontManager.awaitFontsBeforeDraw }
+        } as WorkerResponse)
+        break
+      }
+
+      case 'setEnableSlicedFonts': {
+        if (!data) {
+          throw new Error('Missing data for setEnableSlicedFonts message')
+        }
+        const { enabled } = data as { enabled: boolean }
+        fontManager.enableSlicedFonts = enabled
+        self.postMessage({
+          type: 'setEnableSlicedFonts',
+          id,
+          success: true,
+          data: { enabled: fontManager.enableSlicedFonts }
         } as WorkerResponse)
         break
       }

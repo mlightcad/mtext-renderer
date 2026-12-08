@@ -10,7 +10,7 @@ import { FontFactory } from '../../src/font/fontFactory'
 import { ShxFont } from '../../src/font/shxFont'
 import { shxPenAdvanceStrategy } from '../../src/font/shxLayoutAdvance'
 
-const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data/fonts/'
+const FONT_BASE = 'https://cdn.jsdelivr.net/gh/mlightcad/cad-data@main/fonts/'
 
 let cachedHztxtBuffer: ArrayBuffer | undefined
 

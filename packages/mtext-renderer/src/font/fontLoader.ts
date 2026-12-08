@@ -1,3 +1,5 @@
+import type { FontSliceLayout } from './fontSlices'
+
 /**
  * Represents information about a font in the system
  */
@@ -17,6 +19,12 @@ export interface FontInfo {
   encoding?: string
   /** Where this font entry comes from */
   source?: 'remote' | 'cache'
+  /**
+   * Layout of a face served as a metrics manifest plus Unicode slices. When
+   * present and supported, {@link file} is only a fallback for older clients.
+   * Paths are relative to the fonts base URL.
+   */
+  sliced?: FontSliceLayout
 }
 
 /**

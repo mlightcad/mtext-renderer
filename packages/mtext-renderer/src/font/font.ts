@@ -1,3 +1,5 @@
+import type { FontSliceLayout } from './fontSlices'
+
 /**
  * Represents the type of font supported by the system
  * - 'shx': SHX font format commonly used in CAD systems
@@ -23,4 +25,10 @@ export interface FontData {
   encoding?: string
   /** The parsed font data. Different types of fonts have different data structures. */
   data: unknown
+  /**
+   * Set when this face is served as a manifest plus Unicode slices. `data`
+   * then holds the gunzipped manifest, not a font program, and the layout
+   * carries the resolved slice URLs.
+   */
+  sliced?: FontSliceLayout
 }

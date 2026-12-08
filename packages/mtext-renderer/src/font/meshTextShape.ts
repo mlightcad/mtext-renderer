@@ -83,6 +83,14 @@ export class MeshTextShape extends BaseTextShape {
    * @returns A THREE.js BufferGeometry representing the text shape
    */
   toGeometry(): THREE.BufferGeometry {
+    // A sliced face knows the advance from its manifest before the outline
+    // slice arrives. Return an empty shell that must not be cached: caching it
+    // under the code point would keep the invisible glyph after the slice
+    // fills the outline and triggers a redraw.
+    if (!this.font.isGlyphResident(this.char)) {
+      return new THREE.BufferGeometry()
+    }
+
     const code = this.char.codePointAt(0) ?? this.char.charCodeAt(0)
     let geometry = this.font.cache.getGeometry(code, MESH_GLYPH_CACHE_SIZE)
     if (geometry != null) {
@@ -124,6 +132,10 @@ export class MeshTextShape extends BaseTextShape {
    * Cached separately from {@link toGeometry} at {@link MESH_GLYPH_CACHE_SIZE}.
    */
   override toStrokeGeometry(): THREE.BufferGeometry {
+    if (!this.font.isGlyphResident(this.char)) {
+      return new THREE.BufferGeometry()
+    }
+
     const code = this.char.codePointAt(0) ?? this.char.charCodeAt(0)
     let geometry = this.font.cache.getGeometry(
       code,
@@ -170,12 +182,14 @@ export class MeshTextShape extends BaseTextShape {
    * @returns The width of the character in pixels
    */
   private getCharWidth(char: string, fontSize: number, font: MeshFont) {
-    const glyph = font.data.glyphs[char]
-    if (!glyph) {
+    // Sliced faces answer from the manifest, so width is known before the
+    // outline slice downloads and layout matches the whole-font path exactly.
+    const advance = font.getAdvanceWidth(char)
+    if (advance == null) {
       this.isFound = false
       return 0
     }
     this.isFound = true
-    return (glyph.ha * fontSize) / font.data.resolution
+    return (advance * fontSize) / font.data.resolution
   }
 }

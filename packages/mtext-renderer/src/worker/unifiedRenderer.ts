@@ -35,6 +35,8 @@ export class UnifiedRenderer {
   private workerLazyFontLoading: boolean | null = null
   /** Last awaitFontsBeforeDraw value pushed to the worker pool, if any. */
   private workerAwaitFontsBeforeDraw: boolean | null = null
+  /** Last enableSlicedFonts value pushed to the worker pool, if any. */
+  private workerEnableSlicedFonts: boolean | null = null
   /** Last font base URL pushed to the worker pool, if any. */
   private workerFontUrl: string | null = null
   /**
@@ -89,6 +91,11 @@ export class UnifiedRenderer {
     if (this.workerAwaitFontsBeforeDraw !== awaitFonts) {
       await renderer.setAwaitFontsBeforeDraw(awaitFonts)
       this.workerAwaitFontsBeforeDraw = awaitFonts
+    }
+    const slicedFonts = FontManager.instance.enableSlicedFonts
+    if (this.workerEnableSlicedFonts !== slicedFonts) {
+      await renderer.setEnableSlicedFonts(slicedFonts)
+      this.workerEnableSlicedFonts = slicedFonts
     }
     return renderer
   }
@@ -253,6 +260,18 @@ export class UnifiedRenderer {
   }
 
   /**
+   * Mirrors {@link FontManager.enableSlicedFonts} onto the main thread and any
+   * existing worker pool.
+   */
+  async setEnableSlicedFonts(enabled: boolean): Promise<void> {
+    FontManager.instance.enableSlicedFonts = enabled
+    if (this.webWorkerRenderer) {
+      await this.webWorkerRenderer.setEnableSlicedFonts(enabled)
+      this.workerEnableSlicedFonts = enabled
+    }
+  }
+
+  /**
    * Replaces session-scoped missed-font bookkeeping on the main thread and workers.
    * When a worker pool is active, {@link WebWorkerRenderer.replaceMissedFonts}
    * owns the final main-thread map (intersection of worker-filtered results).
@@ -356,6 +375,7 @@ export class UnifiedRenderer {
 
     let indexedDbFontCache: MemoryUsageReport['indexedDbFontCache'] = {
       fontCount: 0,
+      sliceCount: 0,
       totalBytes: 0,
       fonts: []
     }
@@ -406,6 +426,7 @@ export class UnifiedRenderer {
     this.webWorkerConfigured = false
     this.workerLazyFontLoading = null
     this.workerAwaitFontsBeforeDraw = null
+    this.workerEnableSlicedFonts = null
     this.workerFontUrl = null
     this.renderer = this.mainThreadRenderer
   }
