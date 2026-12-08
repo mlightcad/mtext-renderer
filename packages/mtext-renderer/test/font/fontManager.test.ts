@@ -1129,3 +1129,45 @@ describe('FontManager', () => {
     expect(program).toBeUndefined()
   })
 })
+
+describe('FontManager.needsFallbackFor', () => {
+  afterEach(() => {
+    FontManager.instance.release()
+    vi.clearAllMocks()
+  })
+
+  it('returns false for ASCII-only text without consulting fonts', () => {
+    const manager = FontManager.instance as any
+    const font = createFakeFont()
+    manager.loadedFontMap.set('txt', font)
+
+    expect(manager.needsFallbackFor('Hello 123', ['txt'])).toBe(false)
+    expect(font.hasChar).not.toHaveBeenCalled()
+  })
+
+  it('returns false when the named faces cover every non-ASCII character', () => {
+    const manager = FontManager.instance as any
+    manager.loadedFontMap.set(
+      'gbcbig',
+      createFakeFont({ hasChar: vi.fn().mockReturnValue(true) })
+    )
+
+    expect(manager.needsFallbackFor('图层 A', ['txt', 'gbcbig'])).toBe(false)
+  })
+
+  it('returns true when a non-ASCII character is not covered', () => {
+    const manager = FontManager.instance as any
+    manager.loadedFontMap.set(
+      'txt',
+      createFakeFont({ hasChar: vi.fn((char: string) => char === 'é') })
+    )
+
+    expect(manager.needsFallbackFor('café', ['txt'])).toBe(false)
+    expect(manager.needsFallbackFor('café 图', ['txt'])).toBe(true)
+  })
+
+  it('returns true when the named face is not loaded', () => {
+    const manager = FontManager.instance as any
+    expect(manager.needsFallbackFor('图', ['missing'])).toBe(true)
+  })
+})

@@ -751,3 +751,89 @@ describe('render remote font loading', () => {
     renderer.destroy()
   })
 })
+
+describe('MText.asyncDraw fallback-chain gating', () => {
+  let releaseFallback!: () => void
+  let requestFonts: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    FontManager.instance.release()
+    FontManager.instance.lazyFontLoading = true
+    FontManager.instance.awaitFontsBeforeDraw = true
+    FontManager.instance.defaultFonts = new Set(['simkai'])
+    FontManager.instance.symbolFonts = new Set(['amgdt'])
+    const fallbackReady = new Promise<void>(resolve => {
+      releaseFallback = resolve
+    })
+    // Content/style faces resolve at once; the fallback chain stays pending
+    // until the test releases it.
+    requestFonts = vi
+      .spyOn(FontManager.instance, 'requestFonts')
+      .mockImplementation(async (names: string[]) => {
+        if (names.includes('simkai')) {
+          await fallbackReady
+        }
+        return []
+      })
+  })
+
+  afterEach(() => {
+    releaseFallback()
+    requestFonts.mockRestore()
+    FontManager.instance.awaitFontsBeforeDraw = false
+  })
+
+  const drawSettles = async (text: string) => {
+    const mtext = new MText(
+      { ...minimalMTextData, text },
+      minimalTextStyle,
+      new DefaultStyleManager(),
+      FontManager.instance,
+      createDefaultColorSettings()
+    )
+    let settled = false
+    const draw = mtext.asyncDraw().then(() => {
+      settled = true
+    })
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve()
+    }
+    return { settled: () => settled, draw }
+  }
+
+  it('does not wait for the default preset when the text is ASCII', async () => {
+    const { settled, draw } = await drawSettles('\\fArial|Hello')
+    expect(settled()).toBe(true)
+    expect(requestFonts).toHaveBeenCalledWith(
+      expect.arrayContaining(['simkai', 'amgdt'])
+    )
+    await draw
+  })
+
+  it('waits for the default preset when no own face covers the text', async () => {
+    const { settled, draw } = await drawSettles('\\fArial|图层')
+    expect(settled()).toBe(false)
+    releaseFallback()
+    await draw
+    expect(settled()).toBe(true)
+  })
+
+  it('waits for the default preset when CJK arrives via \\U+ escapes', async () => {
+    const { settled, draw } = await drawSettles('\\fArial|\\U+56FE\\U+5C42')
+    expect(settled()).toBe(false)
+    releaseFallback()
+    await draw
+    expect(settled()).toBe(true)
+  })
+
+  it('still requests the default preset in the background under lazy draw', async () => {
+    FontManager.instance.awaitFontsBeforeDraw = false
+    const { settled, draw } = await drawSettles('\\fArial|Hello')
+    expect(settled()).toBe(true)
+    expect(requestFonts).toHaveBeenCalledWith(
+      expect.arrayContaining(['simkai', 'amgdt'])
+    )
+    releaseFallback()
+    await draw
+  })
+})

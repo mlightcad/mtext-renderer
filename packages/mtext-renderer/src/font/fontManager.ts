@@ -102,10 +102,10 @@ export class FontManager {
   /**
    * When true, {@link MText.asyncDraw} / {@link Shape.asyncDraw} wait for fonts
    * referenced by the content and style to finish loading before building
-   * geometry. Default/symbol fallback chains are still requested in the
-   * background (not awaited) under {@link lazyFontLoading}, so unused preset
-   * faces do not block the draw; redraw on {@link events.fontLoaded} if those
-   * faces are needed for the final glyphs.
+   * geometry. Under {@link lazyFontLoading}, the default/symbol fallback chain
+   * is awaited only when {@link needsFallbackFor} says the text needs it;
+   * otherwise it is requested in the background. Redraw on
+   * {@link events.fontLoaded} if late faces are needed for the final glyphs.
    *
    * Has no effect when {@link lazyFontLoading} is false (draw already awaits).
    */
@@ -280,6 +280,55 @@ export class FontManager {
    */
   getFontsToLoad(): readonly string[] {
     return [...new Set([...this.defaultFonts, ...this.symbolFonts])]
+  }
+
+  /**
+   * Whether `text` needs a face from {@link getFontsToLoad} that is not in
+   * `fontNames` to draw every character.
+   *
+   * Lets a draw wait on the fallback chain only when it will really be used:
+   * text fully covered by its own content/style faces (a Latin drawing, or a
+   * CJK style naming a CJK face) never blocks on the default preset. ASCII is
+   * assumed to be covered, so only characters above U+007F are scanned.
+   *
+   * @param text - Text content to scan
+   * @param fontNames - Content and style face names already loaded/awaited
+   * @returns True when at least one non-ASCII character is not covered
+   */
+  needsFallbackFor(text: string, fontNames: readonly string[]): boolean {
+    let hasWide = false
+    for (let i = 0; i < text.length; i++) {
+      if (text.charCodeAt(i) > 0x7f) {
+        hasWide = true
+        break
+      }
+    }
+    if (!hasWide) {
+      return false
+    }
+    const named: BaseFont[] = []
+    for (const name of fontNames) {
+      const font = this.loadedFontMap.get(this.normalizeFontName(name))
+      if (font && !named.includes(font)) {
+        named.push(font)
+      }
+    }
+    for (const char of text) {
+      if (char.charCodeAt(0) <= 0x7f) {
+        continue
+      }
+      let covered = false
+      for (const font of named) {
+        if (font.hasChar(char)) {
+          covered = true
+          break
+        }
+      }
+      if (!covered) {
+        return true
+      }
+    }
+    return false
   }
 
   /**
