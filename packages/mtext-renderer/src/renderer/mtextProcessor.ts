@@ -840,8 +840,19 @@ export class MTextProcessor {
     // An empty family is the `{}` restore back to the text style.
     // A restore of a non-empty single name (the style primary, or an outer
     // `\fArial`) keeps the big font already restored by the context stack.
+    // Re-stating the style primary alone (`\ftxt`) must keep the style big
+    // font — otherwise CJK runs lose hztxt/gbcbig and render with wrong
+    // advances (visually “wider” than the drawing).
     if (updateInlineBigFont || useStyleFont || bigFont !== undefined) {
-      this._currentContext.bigFont = useStyleFont ? undefined : (bigFont ?? '')
+      if (useStyleFont) {
+        this._currentContext.bigFont = undefined
+      } else if (bigFont !== undefined) {
+        this._currentContext.bigFont = bigFont
+      } else if (this.isStylePrimaryFontName(primary)) {
+        this._currentContext.bigFont = undefined
+      } else {
+        this._currentContext.bigFont = ''
+      }
     }
     const fontType = this.fontManager.getFontType(
       this._currentContext.fontFace.family
@@ -859,6 +870,29 @@ export class MTextProcessor {
         this._currentContext.oblique = this.textStyle.obliqueAngle || 0
       }
     }
+  }
+
+  /**
+   * True when `name` is the style primary font (raw or after find-and-replace).
+   * Used so `\fStylePrimary` keeps the style big font instead of clearing it.
+   */
+  private isStylePrimaryFontName(name: string): boolean {
+    const trimmed = name.trim()
+    if (!trimmed) return false
+    const styleFont = (this.textStyle.font || '').trim()
+    if (!styleFont) return false
+    if (trimmed.toLowerCase() === styleFont.toLowerCase()) return true
+    const resolvedStyle = this.fontManager
+      .findAndReplaceFont(styleFont, {
+        hasBigFont: !!this.textStyle.bigFont?.trim()
+      })
+      .toLowerCase()
+    const resolvedName = this.fontManager
+      .findAndReplaceFont(trimmed, {
+        hasBigFont: !!this.textStyle.bigFont?.trim()
+      })
+      .toLowerCase()
+    return resolvedName === resolvedStyle
   }
 
   /**
