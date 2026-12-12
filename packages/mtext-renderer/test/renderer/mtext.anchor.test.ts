@@ -441,64 +441,87 @@ describe('MText attachment anchoring', () => {
     expect(layout.chars[0].box.max.y).toBeCloseTo(geometryBox.max.y, 6)
   })
 
-  it('keeps baseline-left insertion at the logical pen origin for side-bearing glyphs', () => {
-    const textHeight = 12
-    const sideBearing = 3
-    const position = { x: 38425192.41436505, y: 4069213.352858167, z: 0 }
-    const style: TextStyle = {
-      name: 'default',
-      standardFlag: 0,
-      fixedTextHeight: 0,
-      widthFactor: 1,
-      obliqueAngle: 0,
-      textGenerationFlag: 0,
-      lastHeight: textHeight,
-      font: 'fake',
-      bigFont: ''
-    }
-    const styleManager = {
-      unsupportedTextStyles: {},
-      getMeshBasicMaterial: vi
-        .fn()
-        .mockReturnValue(new THREE.MeshBasicMaterial()),
-      getLineBasicMaterial: vi
-        .fn()
-        .mockReturnValue(new THREE.LineBasicMaterial())
-    }
-    const fontManager = {
-      getFontScaleFactor: () => 1,
-      getFontType: () => 'mesh',
-      findAndReplaceFont: (name: string) => name,
-      getCharShape: (_char: string, _fontName: string, size: number) => ({
-        width: 10,
-        toGeometry: () => createOffsetShapeGeometry(10, size, sideBearing)
-      }),
-      getNotFoundTextShape: () => undefined
-    }
-
-    const mtext = new MText(
-      {
-        text: 'A',
-        height: textHeight,
-        width: Number.POSITIVE_INFINITY,
-        position,
-        drawingDirection: MTextFlowDirection.BOTTOM_TO_TOP,
-        attachmentPoint: MTextAttachmentPoint.BaselineLeft
-      },
-      style,
-      styleManager as any,
-      fontManager as any,
-      createDefaultColorSettings()
-    )
+  it('re-pins left attachment to ink when width 0 and paragraph center shifts left of pen', () => {
+    // Default TopLeft alignment is left, but `\pqc` still centers each line in
+    // the width-0 column (negative X). Logical advance must not win here —
+    // otherwise the centered block hangs left of the insertion point.
+    const mtext = createTextFixture({
+      text: '\\pqc;AA\\PAAAA',
+      height: 24,
+      width: 0,
+      attachmentPoint: MTextAttachmentPoint.TopLeft
+    })
 
     mtext.syncDraw()
+    const box = createGeometryBox(mtext)
 
-    const renderRoot = mtext.children[0]
-    const geometryBox = createGeometryBox(renderRoot)
-    expect(renderRoot.position.x).toBeCloseTo(position.x, 6)
-    expect(renderRoot.position.y).toBeCloseTo(position.y, 6)
-    expect(geometryBox.min.x).toBeCloseTo(position.x + sideBearing, 6)
+    expect(box.min.x).toBeCloseTo(0, 4)
+    expect(box.max.x).toBeCloseTo(40, 4)
   })
+
+  it.each([Number.POSITIVE_INFINITY, 0])(
+    'keeps baseline-left insertion at the logical pen origin for side-bearing glyphs (width=%s)',
+    width => {
+      const textHeight = 12
+      const sideBearing = 3
+      const position = { x: 38425192.41436505, y: 4069213.352858167, z: 0 }
+      const style: TextStyle = {
+        name: 'default',
+        standardFlag: 0,
+        fixedTextHeight: 0,
+        widthFactor: 1,
+        obliqueAngle: 0,
+        textGenerationFlag: 0,
+        lastHeight: textHeight,
+        font: 'fake',
+        bigFont: ''
+      }
+      const styleManager = {
+        unsupportedTextStyles: {},
+        getMeshBasicMaterial: vi
+          .fn()
+          .mockReturnValue(new THREE.MeshBasicMaterial()),
+        getLineBasicMaterial: vi
+          .fn()
+          .mockReturnValue(new THREE.LineBasicMaterial())
+      }
+      const fontManager = {
+        getFontScaleFactor: () => 1,
+        getFontType: () => 'mesh',
+        findAndReplaceFont: (name: string) => name,
+        getCharShape: (_char: string, _fontName: string, size: number) => ({
+          width: 10,
+          toGeometry: () => createOffsetShapeGeometry(10, size, sideBearing)
+        }),
+        getNotFoundTextShape: () => undefined
+      }
+
+      const mtext = new MText(
+        {
+          text: 'A',
+          height: textHeight,
+          width,
+          position,
+          drawingDirection: MTextFlowDirection.BOTTOM_TO_TOP,
+          attachmentPoint: MTextAttachmentPoint.BaselineLeft
+        },
+        style,
+        styleManager as any,
+        fontManager as any,
+        createDefaultColorSettings()
+      )
+
+      mtext.syncDraw()
+
+      const renderRoot = mtext.children[0]
+      const geometryBox = createGeometryBox(renderRoot)
+      expect(renderRoot.position.x).toBeCloseTo(position.x, 6)
+      expect(renderRoot.position.y).toBeCloseTo(position.y, 6)
+      // Ink starts at the side bearing; insertion stays at the pen origin.
+      // Width 0 (editor / DXF no-wrap) must match Infinity (AcDbText draw).
+      expect(geometryBox.min.x).toBeCloseTo(position.x + sideBearing, 6)
+    }
+  )
 
   it('applies insertion on the render root so glyph world positions include it', () => {
     const position = { x: 38425192.41436505, y: 4069213.352858167, z: 0 }

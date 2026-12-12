@@ -734,11 +734,26 @@ export class MText extends THREE.Object3D {
   ) {
     // When the caller does not pre-declare the text width (e.g. AcDbText
     // and AcDbAttribute, which let the renderer's own font metrics drive
-    // layout), `mtextData.width` is `Infinity`. Using that value verbatim
-    // in `calculateAnchorPoint` would yield NaN for any centered/right
-    // attachment. Measure the bbox of the just-built object so the anchor
-    // is computed from the *real* rendered glyph extent — independent of
-    // font, kerning, or character composition.
+    // layout), `mtextData.width` is `Infinity` or `<= 0` (DXF "no wrap
+    // column"). Using `Infinity` verbatim in `calculateAnchorPoint` would
+    // yield NaN for any centered/right attachment. Measure the bbox of the
+    // just-built object so the anchor is computed from the *real* rendered
+    // glyph extent — independent of font, kerning, or character composition.
+    //
+    // Prefer `logicalAdvanceWidth` (pen origin → advance) over the ink AABB
+    // for left-column / unconstrained layouts: TrueType side bearings make
+    // `geometryBox.min.x > 0`, and pinning left attachments to that ink edge
+    // shifts glyphs left of the AutoCAD / TEXT insertion point. Width `0`
+    // (editor / DXF) must match `Infinity` (AcDbText.subWorldDraw) for left
+    // and baseline-left — previously only Infinity used the logical advance,
+    // so double-click TEXT edit looked left-shifted.
+    //
+    // Center/right attachment + width `0` keeps the ink AABB: paragraph
+    // alignment already shifts lines by `(0 - lineWidth) / 2` (etc.) into
+    // negative X, and a logical `[0, advance]` frame would double-shift
+    // MiddleCenter content. The same ink fallback applies when a left
+    // attachment still has `\pqc`/`\pqr` content left of the pen origin —
+    // logical width would leave that block hanging past the insertion point.
     let width = resolveMTextWrapWidth(mtextData)
     object.updateWorldMatrix(true, true)
     const bbox = new THREE.Box3().setFromObject(object)
@@ -747,7 +762,19 @@ export class MText extends THREE.Object3D {
     // the full ink frame (otherwise TopLeft pins only the SHX subset and the
     // mesh lines shift upward by roughly half the block height).
     this.unionMeshGlyphPlacementBounds(object, bbox)
-    if (!Number.isFinite(width)) {
+    const attachment = mtextData.attachmentPoint
+    const isLeftColumnAttachment =
+      attachment === undefined ||
+      attachment === MTextAttachmentPoint.TopLeft ||
+      attachment === MTextAttachmentPoint.MiddleLeft ||
+      attachment === MTextAttachmentPoint.BottomLeft ||
+      attachment === MTextAttachmentPoint.BaselineLeft
+    const inkExtendsLeftOfPen =
+      !bbox.isEmpty() && Number.isFinite(bbox.min.x) && bbox.min.x < 0
+    const useLogicalNoWrapWidth =
+      !Number.isFinite(width) ||
+      (width <= 0 && isLeftColumnAttachment && !inkExtendsLeftOfPen)
+    if (useLogicalNoWrapWidth) {
       const logicalAdvanceWidth = object.userData?.logicalAdvanceWidth
       const measured =
         typeof logicalAdvanceWidth === 'number' && logicalAdvanceWidth > 0
