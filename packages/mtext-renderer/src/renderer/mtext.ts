@@ -740,21 +740,21 @@ export class MText extends THREE.Object3D {
     // just-built object so the anchor is computed from the *real* rendered
     // glyph extent — independent of font, kerning, or character composition.
     //
-    // Prefer `logicalAdvanceWidth` (pen origin → advance) over the ink AABB
-    // for left-column / unconstrained layouts: TrueType side bearings make
-    // `geometryBox.min.x > 0`, and pinning left attachments to that ink edge
-    // shifts glyphs left of the AutoCAD / TEXT insertion point. Width `0`
-    // (editor / DXF) must match `Infinity` (AcDbText.subWorldDraw) for left
-    // and baseline-left — previously only Infinity used the logical advance,
-    // so double-click TEXT edit looked left-shifted.
+    // For unconstrained `Infinity` width, prefer `logicalAdvanceWidth` (pen
+    // origin → advance) as the horizontal frame so centered/right attachments
+    // have a finite width. For width `0` (editor / DXF), keep the ink AABB for
+    // extents (AutoCAD `extentsWidth` tracks ink, and full-em advances can
+    // slightly overshoot a cell) — but still pin left-column attachments to
+    // the pen origin when ink starts at/after x=0. TrueType side bearings make
+    // `geometryBox.min.x > 0`; pinning left attachments to that ink edge would
+    // shift glyphs left of the AutoCAD / TEXT insertion point (width-0 edit
+    // vs AcDbText `Infinity` draw).
     //
-    // Center/right attachment + width `0` keeps the ink AABB: paragraph
-    // alignment already shifts lines by `(0 - lineWidth) / 2` (etc.) into
-    // negative X, and a logical `[0, advance]` frame would double-shift
-    // MiddleCenter content. The same ink fallback applies when a left
-    // attachment still has `\pqc`/`\pqr` content left of the pen origin —
-    // logical width would leave that block hanging past the insertion point.
+    // When ink already extends left of the pen (`\pqc`/`\pqr` in a width-0
+    // column, or center/right attachment alignment), leave the ink frame alone
+    // so left attachments re-pin that block instead of leaving it hanging.
     let width = resolveMTextWrapWidth(mtextData)
+    const rawWrapWidth = width
     object.updateWorldMatrix(true, true)
     const bbox = new THREE.Box3().setFromObject(object)
     // Placement-mode mesh glyphs have no Mesh children — setFromObject misses
@@ -762,19 +762,7 @@ export class MText extends THREE.Object3D {
     // the full ink frame (otherwise TopLeft pins only the SHX subset and the
     // mesh lines shift upward by roughly half the block height).
     this.unionMeshGlyphPlacementBounds(object, bbox)
-    const attachment = mtextData.attachmentPoint
-    const isLeftColumnAttachment =
-      attachment === undefined ||
-      attachment === MTextAttachmentPoint.TopLeft ||
-      attachment === MTextAttachmentPoint.MiddleLeft ||
-      attachment === MTextAttachmentPoint.BottomLeft ||
-      attachment === MTextAttachmentPoint.BaselineLeft
-    const inkExtendsLeftOfPen =
-      !bbox.isEmpty() && Number.isFinite(bbox.min.x) && bbox.min.x < 0
-    const useLogicalNoWrapWidth =
-      !Number.isFinite(width) ||
-      (width <= 0 && isLeftColumnAttachment && !inkExtendsLeftOfPen)
-    if (useLogicalNoWrapWidth) {
+    if (!Number.isFinite(width)) {
       const logicalAdvanceWidth = object.userData?.logicalAdvanceWidth
       const measured =
         typeof logicalAdvanceWidth === 'number' && logicalAdvanceWidth > 0
@@ -790,17 +778,37 @@ export class MText extends THREE.Object3D {
       mtextData.drawingDirection
     )
 
+    const attachment = mtextData.attachmentPoint
+    const isLeftColumnAttachment =
+      attachment === undefined ||
+      attachment === MTextAttachmentPoint.TopLeft ||
+      attachment === MTextAttachmentPoint.MiddleLeft ||
+      attachment === MTextAttachmentPoint.BottomLeft ||
+      attachment === MTextAttachmentPoint.BaselineLeft
+    const inkExtendsLeftOfPen =
+      !bbox.isEmpty() && Number.isFinite(bbox.min.x) && bbox.min.x < 0
+    const pinLeftToPenOrigin =
+      isLeftColumnAttachment &&
+      !inkExtendsLeftOfPen &&
+      (!Number.isFinite(rawWrapWidth) || rawWrapWidth <= 0)
+    const metricsForAnchor =
+      pinLeftToPenOrigin && anchorMetrics.minX > 0
+        ? { ...anchorMetrics, minX: 0 }
+        : anchorMetrics
+
     let anchorPoint = { x: 0, y: 0 }
     // For SHAPE entities, the insertion anchor is always the entity's local (0, 0).
     if (options?.shxFontType === ShxFontType.SHAPES) {
       anchorPoint = { x: 0, y: 0 }
     } else {
       anchorPoint = this.calculateAnchorPoint(
-        anchorMetrics,
+        metricsForAnchor,
         mtextData.attachmentPoint
       )
     }
 
+    // Extents stay on the ink/logical frame from measureAnchorMetrics; only the
+    // anchor translation may use a pen-origin minX override above.
     object.userData.logicalBounds = {
       minX: anchorMetrics.minX + anchorPoint.x,
       maxX: anchorMetrics.maxX + anchorPoint.x,
