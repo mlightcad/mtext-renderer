@@ -6,15 +6,28 @@ import {
 } from '../../src/renderer/mtextDataUtils'
 
 describe('resolveMTextWrapWidth', () => {
-  it('expands an impossible positive mtext wrap width before rendering', () => {
+  it('treats AutoCAD-tiny widths (≤ height/10) as no-wrap', () => {
     const mtextData = {
       text: '设计依据\\P建筑机电工程抗震设计规范',
       height: 100,
       width: 0.5
     }
 
-    expect(resolveMTextWrapWidth(mtextData)).toBe(960)
+    expect(resolveMTextWrapWidth(mtextData)).toBe(0)
     expect(mtextData.width).toBe(0.5)
+  })
+
+  it('expands a sub-em but not AutoCAD-tiny wrap width before rendering', () => {
+    const mtextData = {
+      text: '设计依据\\P建筑机电工程抗震设计规范',
+      height: 100,
+      // > height/10 so wrapping stays enabled, but < 1.5×height so it is
+      // replaced by a content estimate rather than forcing one glyph/line.
+      width: 120
+    }
+
+    expect(resolveMTextWrapWidth(mtextData)).toBe(1200)
+    expect(mtextData.width).toBe(120)
   })
 
   it('keeps a plausible mtext wrap width unchanged', () => {
@@ -66,7 +79,7 @@ describe('estimateMTextWrapWidth', () => {
   it('uses the longest explicit line after paragraph breaks', () => {
     expect(
       estimateMTextWrapWidth('设计依据\\P建筑机电工程抗震设计规范', 100)
-    ).toBe(960)
-    expect(estimateMTextWrapWidth('short\\Plonger', 10)).toBe(48)
+    ).toBe(1200)
+    expect(estimateMTextWrapWidth('short\\Plonger', 10)).toBe(60)
   })
 })

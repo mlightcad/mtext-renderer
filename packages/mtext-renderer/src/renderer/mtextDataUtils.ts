@@ -9,8 +9,12 @@ export const MIN_REASONABLE_MTEXT_WIDTH_HEIGHT_RATIO = 1.5
 /**
  * Conservative CJK full-width glyph advance as a fraction of cap height, used
  * only when estimating a replacement wrap width from explicit line content.
+ *
+ * Use 1.0 (full em) rather than a sub-em fraction: underestimating the wrap
+ * column makes the last ideograph soft-wrap when DXF group 41 is replaced by
+ * the estimate (capital-A scaled TrueType CJK advances are often ≥ text height).
  */
-export const CJK_MTEXT_CHAR_WIDTH_HEIGHT_RATIO = 0.8
+export const CJK_MTEXT_CHAR_WIDTH_HEIGHT_RATIO = 1
 
 /**
  * Maximum width-to-height ratio for a declared MTEXT wrap box. Values above this
@@ -44,12 +48,16 @@ export function estimateMTextWrapWidth(text: string, height: number): number {
 /**
  * Resolves the MTEXT wrap width used for layout and anchoring.
  *
- * Some CAD files contain MTEXT group-code 41 values that are smaller than a
- * single glyph height, usually because the value came from a text width factor
- * instead of an actual wrapping box width. Treating that tiny positive value as
- * the word-wrap width forces CJK text to wrap one character per line. When the
- * width is clearly impossible as a layout width, estimate a usable width from
- * the longest explicit MTEXT line and preserve explicit line breaks such as `\P`.
+ * AutoCAD treats defined widths ≤ ~1/10 of the text height as “no wrap column”
+ * (equivalent to width 0). Mirror that so tiny DXF group-code 41 values do not
+ * force a content estimate that still soft-wraps the last glyph.
+ *
+ * Some CAD files contain MTEXT group-code 41 values that are larger than that
+ * AutoCAD cutoff but still smaller than a plausible column (often a text width
+ * factor mistaken for a wrap box). Treating those as the word-wrap width forces
+ * CJK text to wrap one character per line. When the width is clearly impossible
+ * as a layout width, estimate a usable width from the longest explicit MTEXT
+ * line and preserve explicit line breaks such as `\P`.
  *
  * Other exports carry absurdly large group-code 41 values. Using those widths for
  * middle/center attachment shifts glyph geometry by tens of millions of drawing
@@ -67,6 +75,13 @@ export function resolveMTextWrapWidth(
 
   if (width <= 0) {
     return width
+  }
+
+  // AutoCAD disables wrapping when the defined width is ≤ ~1/10 of the text
+  // height (treat as "no wrap column"). Keep that behaviour so tiny DXF 41
+  // values do not force a content estimate that still wraps the last glyph.
+  if (width <= height * 0.1) {
+    return 0
   }
 
   const minReasonable = height * MIN_REASONABLE_MTEXT_WIDTH_HEIGHT_RATIO
