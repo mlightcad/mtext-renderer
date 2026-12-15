@@ -21,7 +21,11 @@ import {
   MTextLayoutCache,
   type MTextLayoutMaterialResolver
 } from './mtextLayoutCache'
-import { MTextFormatOptions, MTextProcessor } from './mtextProcessor'
+import {
+  detectMTextParagraphValuesScalable,
+  MTextFormatOptions,
+  MTextProcessor
+} from './mtextProcessor'
 import { expandPercentControlCodes } from './percentControlCodes'
 import { getLiteralPercentSymbolData } from './shxSymbolControlCodes'
 import { StyleManager } from './styleManager'
@@ -1029,6 +1033,9 @@ export class MText extends THREE.Object3D {
         : DEFAULT_LINE_SPACE_STYLE
     const flowDirection =
       mtextData.drawingDirection ?? MTextFlowDirection.LEFT_TO_RIGHT
+    // Most drawing labels have neither %% control codes nor \U+ escapes; skip
+    // the expand passes so open-time layout stays on the hot path.
+    const rawText = mtextData.text
     const textLineFormatOptions: MTextFormatOptions = {
       fontSize: defaultFontSize,
       widthFactor: defaultWidthFactor,
@@ -1042,7 +1049,9 @@ export class MText extends THREE.Object3D {
       removeFontExtension: true,
       collectCharBoxes: mtextData.collectCharBoxes ?? true,
       meshFontRenderMode: mtextData.meshFontRenderMode ?? 'mesh',
-      meshGlyphOutputMode: mtextData.meshGlyphOutputMode ?? 'merge'
+      meshGlyphOutputMode: mtextData.meshGlyphOutputMode ?? 'merge',
+      // `\pi1` (no x) is drawing units; `\pxi1` scales by text height.
+      paragraphValuesScalable: detectMTextParagraphValuesScalable(rawText)
     }
 
     const context = new MTextContext()
@@ -1075,9 +1084,6 @@ export class MText extends THREE.Object3D {
       this.fontManager,
       textLineFormatOptions
     )
-    // Most drawing labels have neither %% control codes nor \U+ escapes; skip
-    // the expand passes so open-time layout stays on the hot path.
-    const rawText = mtextData.text
     const expandedText =
       rawText.includes('%') || rawText.includes('\\')
         ? expandUnicodeEscapes(expandPercentControlCodes(rawText))

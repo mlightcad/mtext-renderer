@@ -102,6 +102,19 @@ const TAB_STOP_STRING_RE =
   /^([rc])([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)$/i
 
 /**
+ * Detects AutoCAD's sticky `\px` paragraph scaling for one MTEXT string.
+ *
+ * Without `x`, `\pi` / `\pl` / `\pr` / `\pt` values are drawing units. When
+ * `\px` appears (`x` immediately after lowercase `\p`), AutoCAD treats every
+ * paragraph numeric value in that entity as a multiple of the text height.
+ * (`\P` paragraph breaks are uppercase and must not match; require `\px` so
+ * path-like fragments such as `\prefix` do not false-trigger.)
+ */
+export function detectMTextParagraphValuesScalable(text: string): boolean {
+  return /\\px/.test(text)
+}
+
+/**
  * Options for formatting MText.
  */
 export interface MTextFormatOptions {
@@ -159,6 +172,12 @@ export interface MTextFormatOptions {
    * How filled mesh glyphs are packaged. Default `'merge'`.
    */
   meshGlyphOutputMode?: MeshGlyphOutputMode
+  /**
+   * When `true` (default), `\p` indent/margin/tab numbers are multiples of the
+   * entity text height (`\px…` mode). When `false`, they are drawing units
+   * (absolute `\pi…` without `x`). See {@link detectMTextParagraphValuesScalable}.
+   */
+  paragraphValuesScalable?: boolean
 }
 
 /**
@@ -991,20 +1010,33 @@ export class MTextProcessor {
   }
 
   /**
+   * Converts a parser `\p` numeric value to drawing units.
+   *
+   * Scalable (`\px…`) values are multiples of the initial text height; absolute
+   * (`\pi…` without `x`) values are already in drawing units.
+   */
+  private scaleParagraphValue(value: number): number {
+    const scalable = this._options.paragraphValuesScalable !== false
+    return scalable ? value * this.defaultFontSize : value
+  }
+
+  /**
    * Converts parser `paragraph.tabs` values into absolute drawing-unit stops.
    *
-   * Left stops are plain numbers; right/center are `"rN"` / `"cN"`. Positions are
-   * factors of the initial text height (same scale as indent/left/right).
+   * Left stops are plain numbers; right/center are `"rN"` / `"cN"`. Positions use
+   * the same scale as indent/left/right ({@link scaleParagraphValue}).
    */
   private parseParagraphTabs(
     tabs: Array<number | string> | undefined
   ): ResolvedTabStop[] {
     if (!tabs || tabs.length === 0) return []
-    const height = this.defaultFontSize
     const stops: ResolvedTabStop[] = []
     for (const tab of tabs) {
       if (typeof tab === 'number' && Number.isFinite(tab)) {
-        stops.push({ position: tab * height, align: 'left' })
+        stops.push({
+          position: this.scaleParagraphValue(tab),
+          align: 'left'
+        })
         continue
       }
       if (typeof tab !== 'string') continue
@@ -1013,7 +1045,7 @@ export class MTextProcessor {
       const value = parseFloat(match[2])
       if (!Number.isFinite(value)) continue
       stops.push({
-        position: value * height,
+        position: this.scaleParagraphValue(value),
         align: match[1].toLowerCase() === 'r' ? 'right' : 'center'
       })
     }
@@ -1216,17 +1248,7 @@ export class MTextProcessor {
     paragraph: ChangedProperties['changes']['paragraph']
   ) {
     if (!paragraph) return
-    if (typeof paragraph.indent === 'number') {
-      this._currentIndent = paragraph.indent * this.defaultFontSize
-      this._hOffset += this._currentIndent
-    }
-    if (typeof paragraph.left === 'number') {
-      this._currentLeftMargin = paragraph.left * this.defaultFontSize
-    }
-    if (typeof paragraph.right === 'number') {
-      this._currentRightMargin = paragraph.right * this.defaultFontSize
-    }
-    this.applyParagraphTabs(paragraph)
+    this.applyParagraphIndentAndMargins(paragraph)
   }
 
   /**
@@ -1241,17 +1263,44 @@ export class MTextProcessor {
       this._currentHorizontalAlignment =
         paragraph.align as MTextParagraphAlignment
     }
+    this.applyParagraphIndentAndMargins(paragraph)
+  }
+
+  /**
+   * Updates first-line indent, left/right margins, and tab stops from a
+   * paragraph snapshot.
+   *
+   * When the current visual line has no glyphs yet and `indent` is present, the
+   * horizontal pen is set to the (possibly updated) first-line indent. That
+   * matches AutoCAD when `\P` is followed by `\pi0;` — `startNewParagraph`
+   * would otherwise leave the previous indent on the pen, and adding the new
+   * indent (0) would not clear it. Align/tabs/margins-only `\p` commands must
+   * not reset the pen, or leading spaces/tabs on the new paragraph are wiped.
+   */
+  private applyParagraphIndentAndMargins(
+    paragraph: NonNullable<ChangedProperties['changes']['paragraph']>
+  ) {
+    const previousIndent = this._currentIndent
     if (typeof paragraph.indent === 'number') {
-      this._currentIndent = paragraph.indent * this.defaultFontSize
-      this._hOffset += this._currentIndent
+      this._currentIndent = this.scaleParagraphValue(paragraph.indent)
     }
     if (typeof paragraph.left === 'number') {
-      this._currentLeftMargin = paragraph.left * this.defaultFontSize
+      this._currentLeftMargin = this.scaleParagraphValue(paragraph.left)
     }
     if (typeof paragraph.right === 'number') {
-      this._currentRightMargin = paragraph.right * this.defaultFontSize
+      this._currentRightMargin = this.scaleParagraphValue(paragraph.right)
     }
     this.applyParagraphTabs(paragraph)
+
+    // Only indent updates reposition the pen. Align/tabs/margins-only `\p`
+    // must not clear leading spaces/tabs on an empty visual line.
+    if (typeof paragraph.indent !== 'number') return
+
+    if (!this._lineHasRenderableChar) {
+      this._hOffset = this._currentIndent
+    } else if (this._currentIndent !== previousIndent) {
+      this._hOffset += this._currentIndent - previousIndent
+    }
   }
 
   /**
