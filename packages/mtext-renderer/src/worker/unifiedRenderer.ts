@@ -94,6 +94,17 @@ export class UnifiedRenderer {
   }
 
   /**
+   * Returns the renderer of the current mode. Workers get the font settings
+   * first, so they never read `fonts.json` from the default font URL when the
+   * application has set another one.
+   */
+  private async activateRenderer(): Promise<MTextBaseRenderer> {
+    return this.renderer === this.webWorkerRenderer
+      ? this.activateWebWorkerRenderer()
+      : this.renderer
+  }
+
+  /**
    * Sets one new style manager to override the default style manager.
    *
    * Both renderers receive the override so that `syncRenderMText`
@@ -322,14 +333,16 @@ export class UnifiedRenderer {
     fonts: readonly string[],
     options?: { scope?: 'one' | 'all' }
   ): Promise<{ loaded: string[] }> {
-    return this.renderer.loadFonts(fonts, options)
+    const renderer = await this.activateRenderer()
+    return renderer.loadFonts(fonts, options)
   }
 
   /**
    * Get available fonts using the current mode
    */
   async getAvailableFonts(): Promise<{ fonts: Array<{ name: string[] }> }> {
-    return this.renderer.getAvailableFonts()
+    const renderer = await this.activateRenderer()
+    return renderer.getAvailableFonts()
   }
 
   /**

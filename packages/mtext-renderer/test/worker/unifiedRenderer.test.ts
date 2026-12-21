@@ -169,6 +169,39 @@ describe('UnifiedRenderer', () => {
     )
   })
 
+  it.each(['loadFonts', 'getAvailableFonts'] as const)(
+    'pushes the font URL to workers before %s',
+    async method => {
+      const spies = stubWorkerActivation()
+      vi.spyOn(MainThreadRenderer.prototype, 'setFontUrl').mockImplementation(
+        async url => {
+          FontManager.instance.baseUrl = url
+        }
+      )
+      const loadFonts = vi
+        .spyOn(WebWorkerRenderer.prototype, 'loadFonts')
+        .mockResolvedValue({ loaded: ['txt'] })
+      const getAvailableFonts = vi
+        .spyOn(WebWorkerRenderer.prototype, 'getAvailableFonts')
+        .mockResolvedValue({ fonts: [] })
+      const renderer = new UnifiedRenderer('main', { poolSize: 1 })
+      await renderer.setFontUrl('https://fonts.example.com/')
+      renderer.setDefaultMode('worker')
+
+      await (method === 'loadFonts'
+        ? renderer.loadFonts(['txt'])
+        : renderer.getAvailableFonts())
+
+      const request = method === 'loadFonts' ? loadFonts : getAvailableFonts
+      expect(spies.setFontUrl).toHaveBeenCalledWith(
+        'https://fonts.example.com/'
+      )
+      expect(spies.setFontUrl.mock.invocationCallOrder[0]).toBeLessThan(
+        request.mock.invocationCallOrder[0]
+      )
+    }
+  )
+
   it('re-pushes the font URL after terminateWorkers recreates the pool', async () => {
     const spies = stubWorkerActivation()
     const renderer = new UnifiedRenderer('worker', { poolSize: 1 })
