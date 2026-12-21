@@ -1681,7 +1681,7 @@ export class MTextProcessor {
           )
         }
       } else if (token.type === TokenType.SPACE) {
-        this.processBlank(meshCharBoxes, lineCharBoxes)
+        this.processBlank(lineGeometries, meshCharBoxes, lineCharBoxes)
       } else if (token.type === TokenType.PERCENT_SYMBOL) {
         this.processPercentSymbol(
           token.data as PercentSymbolData,
@@ -2320,18 +2320,31 @@ export class MTextProcessor {
   }
 
   /**
-   * Advances the pen by one space width and optionally records a space char box.
+   * Advances the pen by one space width, draws any active text decorations
+   * under the blank, and optionally records a space char box.
    *
+   * @param lineGeometries Line geometry accumulator for decorations.
    * @param meshCharBoxes Mesh char-box accumulator.
    * @param lineCharBoxes Line char-box accumulator.
    */
-  private processBlank(meshCharBoxes: CharBox[], lineCharBoxes: CharBox[]) {
+  private processBlank(
+    lineGeometries: THREE.BufferGeometry[],
+    meshCharBoxes: CharBox[],
+    lineCharBoxes: CharBox[]
+  ) {
+    const charX = this._hOffset
+    const charY =
+      this.flowDirection == MTextFlowDirection.BOTTOM_TO_TOP
+        ? this._vOffset
+        : this._vOffset - this.currentLayoutFontSize
+    this.pushCharDecorations(
+      lineGeometries,
+      charX,
+      charY,
+      this.currentBlankAdvance,
+      this.currentLayoutFontSize
+    )
     if (this._options.collectCharBoxes !== false) {
-      const charX = this._hOffset
-      const charY =
-        this.flowDirection == MTextFlowDirection.BOTTOM_TO_TOP
-          ? this._vOffset
-          : this._vOffset - this.currentLayoutFontSize
       const box = new THREE.Box3(
         new THREE.Vector3(charX, charY, 0),
         new THREE.Vector3(
@@ -2460,7 +2473,7 @@ export class MTextProcessor {
       : this.resolveCharShape(char)
     const shape = resolved?.shape
     if (!shape) {
-      this.processBlank(meshCharBoxes, lineCharBoxes)
+      this.processBlank(lineGeometries, meshCharBoxes, lineCharBoxes)
       return
     }
 
@@ -2518,6 +2531,33 @@ export class MTextProcessor {
     }
     this._lineHasRenderableChar = true
 
+    this.pushCharDecorations(
+      lineGeometries,
+      charX,
+      charY,
+      charWidth,
+      charHeight
+    )
+  }
+
+  /**
+   * Emits the active underline / overline / strike-through segments for one
+   * character cell. Blanks call this too so decorations stay continuous
+   * across spaces, as AutoCAD draws them.
+   *
+   * @param lineGeometries Line geometry accumulator.
+   * @param charX Left edge of the cell.
+   * @param charY Bottom edge of the cell.
+   * @param charWidth Cell width.
+   * @param charHeight Cell height.
+   */
+  private pushCharDecorations(
+    lineGeometries: THREE.BufferGeometry[],
+    charX: number,
+    charY: number,
+    charWidth: number,
+    charHeight: number
+  ): void {
     const lineOffset = charHeight * 0.05
     const lineZ = 0.001
     if (this._currentContext.underline) {
