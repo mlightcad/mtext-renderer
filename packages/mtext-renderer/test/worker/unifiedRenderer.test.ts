@@ -223,4 +223,27 @@ describe('UnifiedRenderer', () => {
 
     expect(spies.setFontUrl).toHaveBeenCalledTimes(2)
   })
+
+  it('loads fonts in the recreated workers after terminateWorkers', async () => {
+    const spies = stubWorkerActivation()
+    const workerLoadFonts = vi
+      .spyOn(WebWorkerRenderer.prototype, 'loadFonts')
+      .mockResolvedValue({ loaded: ['txt'] })
+    const mainLoadFonts = vi
+      .spyOn(MainThreadRenderer.prototype, 'loadFonts')
+      .mockResolvedValue({ loaded: ['txt'] })
+    const renderer = new UnifiedRenderer('worker', { poolSize: 1 })
+
+    renderer.terminateWorkers()
+    await renderer.asyncRenderMText(
+      minimalMTextData,
+      minimalTextStyle,
+      createDefaultColorSettings()
+    )
+    await renderer.loadFonts(['txt'])
+
+    expect(spies.asyncRenderMText).toHaveBeenCalledTimes(1)
+    expect(workerLoadFonts).toHaveBeenCalledWith(['txt'], undefined)
+    expect(mainLoadFonts).not.toHaveBeenCalled()
+  })
 })

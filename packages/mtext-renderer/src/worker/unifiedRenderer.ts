@@ -27,7 +27,6 @@ export type RenderMode = 'main' | 'worker'
 export class UnifiedRenderer {
   private webWorkerRenderer: WebWorkerRenderer | null = null
   private mainThreadRenderer: MainThreadRenderer
-  private renderer: MTextBaseRenderer
   private defaultMode: RenderMode
   private workerConfig: WebWorkerRendererConfig
   private webWorkerConfigured = false
@@ -51,9 +50,8 @@ export class UnifiedRenderer {
     this.defaultMode = defaultMode
     this.workerConfig = workerConfig
     this.mainThreadRenderer = new MainThreadRenderer()
-    this.renderer = this.mainThreadRenderer
     if (defaultMode === 'worker') {
-      this.renderer = this.ensureWebWorkerRenderer()
+      this.ensureWebWorkerRenderer()
     }
   }
 
@@ -99,9 +97,9 @@ export class UnifiedRenderer {
    * application has set another one.
    */
   private async activateRenderer(): Promise<MTextBaseRenderer> {
-    return this.renderer === this.webWorkerRenderer
+    return this.defaultMode === 'worker'
       ? this.activateWebWorkerRenderer()
-      : this.renderer
+      : this.mainThreadRenderer
   }
 
   /**
@@ -131,9 +129,7 @@ export class UnifiedRenderer {
     }
     this.defaultMode = mode
     if (mode === 'worker') {
-      this.renderer = this.ensureWebWorkerRenderer()
-    } else {
-      this.renderer = this.mainThreadRenderer
+      this.ensureWebWorkerRenderer()
     }
   }
 
@@ -410,7 +406,7 @@ export class UnifiedRenderer {
    * Terminate web workers and release their memory.
    *
    * The unified renderer keeps working on the main thread. Workers are
-   * recreated lazily the next time worker rendering is requested.
+   * recreated lazily the next time worker mode renders or loads fonts.
    * Safe to call when no workers were created.
    */
   terminateWorkers(): void {
@@ -420,7 +416,6 @@ export class UnifiedRenderer {
     this.workerLazyFontLoading = null
     this.workerAwaitFontsBeforeDraw = null
     this.workerFontUrl = null
-    this.renderer = this.mainThreadRenderer
   }
 
   /**
