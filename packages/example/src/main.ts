@@ -791,9 +791,23 @@ class MTextRendererExample {
   /**
    * Releases GPU resources for a rendered root (MText, SHAPE, or group of either).
    * Groups are walked so child {@link MText}.dispose hooks still run.
+   * Debug overlays (`userData.excludeFromFit`) own their geometry and materials,
+   * so those are disposed directly.
    */
   private disposeRenderedContent(obj: THREE.Object3D): void {
     const disposeOne = (node: THREE.Object3D) => {
+      if (node.userData?.excludeFromFit) {
+        node.traverse(child => {
+          if (child instanceof THREE.Line || child instanceof THREE.Mesh) {
+            child.geometry.dispose()
+            const materials = Array.isArray(child.material)
+              ? child.material
+              : [child.material]
+            materials.forEach(material => material.dispose())
+          }
+        })
+        return
+      }
       const disposable = node as THREE.Object3D & { dispose?: () => void }
       if (typeof disposable.dispose === 'function') {
         disposable.dispose()
@@ -978,12 +992,12 @@ class MTextRendererExample {
           } else {
             combinedBox.union(shapeObj.box)
           }
-          if (
-            this.showBoundingBoxCheckbox.checked &&
-            !shapeObj.box.isEmpty()
-          ) {
-            group.add(this.debugOverlays.createMTextBox(shapeObj.box))
-          }
+          group.add(
+            this.debugOverlays.createMTextBox(
+              shapeObj.box,
+              this.showBoundingBoxCheckbox.checked
+            )
+          )
         }
       })
 
@@ -1192,13 +1206,10 @@ class MTextRendererExample {
         }
         this.boundsHelper.rebaseSceneOrigin(rendered)
 
-        if (
-          this.showBoundingBoxCheckbox.checked &&
-          rendered.box &&
-          !rendered.box.isEmpty()
-        ) {
+        if (rendered.box && !rendered.box.isEmpty()) {
           const box = this.debugOverlays.createMTextBox(
-            this.boundsHelper.getOverlayBounds(rendered, rendered.box)
+            this.boundsHelper.getOverlayBounds(rendered, rendered.box),
+            this.showBoundingBoxCheckbox.checked
           )
           rendered.add(box)
         }

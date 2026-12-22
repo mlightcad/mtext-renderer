@@ -13,7 +13,7 @@ import { SceneBoundsHelper } from './sceneBoundsHelper'
 
 /** Options for {@link DebugOverlayManager.addMTextDebugOverlays}. */
 export type MTextDebugOverlayOptions = {
-  /** When true, green wireframe boxes are added for each MText object. */
+  /** Initial visibility of the green wireframe box added for each MText object. */
   showBoundingBox: boolean
   /** Source test cases; required for attachment-grid and large-coordinate crosshairs. */
   multiData?: { mtextData: MTextData; textStyle: TextStyle }[]
@@ -29,8 +29,8 @@ export type MTextDebugOverlayOptions = {
  * frames glyph geometry rather than debug decoration.
  */
 export class DebugOverlayManager {
-  /** Most recently created single-entity bounding box (used by the checkbox toggle). */
-  private mtextBox: THREE.LineSegments | null = null
+  /** Bounding-box overlays created during the current render pass. */
+  private mtextBoxes: THREE.LineSegments[] = []
   /** Char-box overlay groups attached during the current render pass. */
   private charBoxOverlays: THREE.Object3D[] = []
   /** Line-box overlay groups attached during the current render pass. */
@@ -43,30 +43,16 @@ export class DebugOverlayManager {
 
   /** Discards overlay references when scene content is cleared. Does not dispose GPU resources. */
   clear(): void {
-    this.mtextBox = null
+    this.mtextBoxes = []
     this.charBoxOverlays = []
     this.lineBoxOverlays = []
   }
 
-  /**
-   * Returns the bounding-box overlay for the last single-entity render, if any.
-   *
-   * @returns Green wireframe box, or `null` when none was created.
-   */
-  getMtextBox(): THREE.LineSegments | null {
-    return this.mtextBox
-  }
-
-  /**
-   * Toggles visibility of the single-entity bounding box from {@link getMtextBox}.
-   *
-   * @param visible - Desired visibility state.
-   * @remarks Multi-entity debug boxes are not tracked individually; re-render to refresh them.
-   */
+  /** Shows or hides all bounding-box overlays from the current render pass. */
   setBoundingBoxVisible(visible: boolean): void {
-    if (this.mtextBox) {
-      this.mtextBox.visible = visible
-    }
+    this.mtextBoxes.forEach(box => {
+      box.visible = visible
+    })
   }
 
   /** Shows or hides all char-box overlays from the current render pass. */
@@ -87,12 +73,13 @@ export class DebugOverlayManager {
    * Builds a green wireframe box from axis-aligned bounds.
    *
    * @param box - World- or local-space extents; geometry is built in local `[0,width]×[0,height]`.
+   * @param visible - Initial visibility (typically tied to the bounding-box checkbox).
    * @returns Line segments positioned at `(box.min.x, box.min.y)` with `excludeFromFit` set.
    *
    * @remarks
-   * Also stores the result in {@link mtextBox} for checkbox toggling on single-entity renders.
+   * The result is tracked so {@link setBoundingBoxVisible} can toggle it later.
    */
-  createMTextBox(box: THREE.Box3): THREE.LineSegments {
+  createMTextBox(box: THREE.Box3, visible = true): THREE.LineSegments {
     const width = box.max.x - box.min.x
     const height = box.max.y - box.min.y
     const minZ = box.min.z
@@ -116,10 +103,12 @@ export class DebugOverlayManager {
       color: 0x00ff00,
       linewidth: 1
     })
-    this.mtextBox = new THREE.LineSegments(geometry, material)
-    this.mtextBox.position.set(box.min.x, box.min.y, 0)
-    this.mtextBox.userData.excludeFromFit = true
-    return this.mtextBox
+    const mtextBox = new THREE.LineSegments(geometry, material)
+    mtextBox.position.set(box.min.x, box.min.y, 0)
+    mtextBox.visible = visible
+    mtextBox.userData.excludeFromFit = true
+    this.mtextBoxes.push(mtextBox)
+    return mtextBox
   }
 
   /**
@@ -188,15 +177,12 @@ export class DebugOverlayManager {
       })
     }
 
-    if (!showBoundingBox) {
-      return
-    }
-
     mtextObjects.forEach(mtextObj => {
       if (mtextObj.box && !mtextObj.box.isEmpty()) {
         group.add(
           this.createMTextBox(
-            this.boundsHelper.getOverlayBounds(mtextObj, mtextObj.box)
+            this.boundsHelper.getOverlayBounds(mtextObj, mtextObj.box),
+            showBoundingBox
           )
         )
       }
