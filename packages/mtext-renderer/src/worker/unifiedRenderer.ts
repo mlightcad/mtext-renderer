@@ -27,7 +27,6 @@ export type RenderMode = 'main' | 'worker'
 export class UnifiedRenderer {
   private webWorkerRenderer: WebWorkerRenderer | null = null
   private mainThreadRenderer: MainThreadRenderer
-  private renderer: MTextBaseRenderer
   private defaultMode: RenderMode
   private workerConfig: WebWorkerRendererConfig
   private webWorkerConfigured = false
@@ -51,9 +50,8 @@ export class UnifiedRenderer {
     this.defaultMode = defaultMode
     this.workerConfig = workerConfig
     this.mainThreadRenderer = new MainThreadRenderer()
-    this.renderer = this.mainThreadRenderer
     if (defaultMode === 'worker') {
-      this.renderer = this.ensureWebWorkerRenderer()
+      this.ensureWebWorkerRenderer()
     }
   }
 
@@ -94,6 +92,17 @@ export class UnifiedRenderer {
   }
 
   /**
+   * Returns the renderer of the current mode. Workers get the font settings
+   * first, so they never read `fonts.json` from the default font URL when the
+   * application has set another one.
+   */
+  private async activateRenderer(): Promise<MTextBaseRenderer> {
+    return this.defaultMode === 'worker'
+      ? this.activateWebWorkerRenderer()
+      : this.mainThreadRenderer
+  }
+
+  /**
    * Sets one new style manager to override the default style manager.
    *
    * Both renderers receive the override so that `syncRenderMText`
@@ -120,9 +129,7 @@ export class UnifiedRenderer {
     }
     this.defaultMode = mode
     if (mode === 'worker') {
-      this.renderer = this.ensureWebWorkerRenderer()
-    } else {
-      this.renderer = this.mainThreadRenderer
+      this.ensureWebWorkerRenderer()
     }
   }
 
@@ -322,14 +329,16 @@ export class UnifiedRenderer {
     fonts: readonly string[],
     options?: { scope?: 'one' | 'all' }
   ): Promise<{ loaded: string[] }> {
-    return this.renderer.loadFonts(fonts, options)
+    const renderer = await this.activateRenderer()
+    return renderer.loadFonts(fonts, options)
   }
 
   /**
    * Get available fonts using the current mode
    */
   async getAvailableFonts(): Promise<{ fonts: Array<{ name: string[] }> }> {
-    return this.renderer.getAvailableFonts()
+    const renderer = await this.activateRenderer()
+    return renderer.getAvailableFonts()
   }
 
   /**
@@ -397,7 +406,7 @@ export class UnifiedRenderer {
    * Terminate web workers and release their memory.
    *
    * The unified renderer keeps working on the main thread. Workers are
-   * recreated lazily the next time worker rendering is requested.
+   * recreated lazily the next time worker mode renders or loads fonts.
    * Safe to call when no workers were created.
    */
   terminateWorkers(): void {
@@ -407,7 +416,6 @@ export class UnifiedRenderer {
     this.workerLazyFontLoading = null
     this.workerAwaitFontsBeforeDraw = null
     this.workerFontUrl = null
-    this.renderer = this.mainThreadRenderer
   }
 
   /**
