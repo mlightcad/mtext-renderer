@@ -20,10 +20,12 @@ import { ExampleFontManager } from './exampleFontManager'
 import {
   buildShapeDataFromInputs,
   createAttachmentPointTestData,
+  createComplexTestData,
   createMultipleMTextData,
   createShapeTestData,
   createShapeTextStyle,
   createWindowsPathTestData,
+  isComplexExample,
   isWindowsPathExample,
   LargeCoordinatesExample,
   validateShapeInputs
@@ -462,6 +464,7 @@ class MTextRendererExample {
         } else if (
           content === 'multiple' ||
           content === 'attachmentGrid' ||
+          isComplexExample(content) ||
           isWindowsPathExample(content) ||
           LargeCoordinatesExample.isExample(content)
         ) {
@@ -1041,14 +1044,16 @@ class MTextRendererExample {
           ? createMultipleMTextData(textFont)
           : content === 'attachmentGrid'
             ? createAttachmentPointTestData(textFont)
-            : isWindowsPathExample(content)
-              ? createWindowsPathTestData(textFont)
-              : LargeCoordinatesExample.isExample(content)
-                ? LargeCoordinatesExample.createTestData(
-                    this.mtextInput.value,
-                    textFont
-                  )
-                : null
+            : isComplexExample(content)
+              ? createComplexTestData(textFont)
+              : isWindowsPathExample(content)
+                ? createWindowsPathTestData(textFont)
+                : LargeCoordinatesExample.isExample(content)
+                  ? LargeCoordinatesExample.createTestData(
+                      this.mtextInput.value,
+                      textFont
+                    )
+                  : null
 
       if (multiData) {
         const texts = LargeCoordinatesExample.isExample(content)
@@ -1133,11 +1138,13 @@ class MTextRendererExample {
         const label =
           content === 'attachmentGrid'
             ? 'attachment-point grid'
-            : isWindowsPathExample(content)
-              ? 'Windows path (bare + font-wrapped B7B/DBD)'
-              : content === 'largeCoordinates'
-                ? 'large-coordinates MText (fonts via \\F)'
-                : 'MText batch'
+            : isComplexExample(content)
+              ? 'complex + background fills'
+              : isWindowsPathExample(content)
+                ? 'Windows path (bare + font-wrapped B7B/DBD)'
+                : content === 'largeCoordinates'
+                  ? 'large-coordinates MText (fonts via \\F)'
+                  : 'MText batch'
         this.statusDiv.textContent = this.formatRenderStatus(
           `Rendered ${mtextObjects.length}/${multiData.length} (${label}) in ${renderTime.toFixed(2)}ms`,
           lazy

@@ -12,6 +12,7 @@ import {
   CharBox,
   ColorSettings,
   LineLayout,
+  MTEXT_BACKGROUND_USERDATA,
   MTextData,
   TextStyle
 } from '../renderer/types'
@@ -576,7 +577,9 @@ function serializeChildren(root: THREE.Object3D): {
             : undefined,
           charBoxes: Array.isArray(child.userData?.layout?.chars)
             ? serializeCharBoxes(child.userData.layout.chars as CharBox[])
-            : undefined
+            : undefined,
+          background:
+            child.userData?.[MTEXT_BACKGROUND_USERDATA] === true || undefined
         }
 
         children.push(childData)
