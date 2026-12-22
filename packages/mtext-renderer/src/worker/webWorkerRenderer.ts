@@ -16,6 +16,8 @@ import {
   ColorSettings,
   createDefaultColorSettings,
   LineLayout,
+  MTEXT_BACKGROUND_RENDER_ORDER,
+  MTEXT_BACKGROUND_USERDATA,
   MTextData,
   MTextLayout,
   ShapeData,
@@ -297,6 +299,8 @@ interface SerializedChild {
   charBoxType?: CharBox['type']
   lineLayouts?: Array<{ y: number; height: number; breakIndex?: number }>
   charBoxes?: SerializedCharBox[]
+  /** Set on the {@link MTextData.background} fill mesh. */
+  background?: boolean
 }
 
 const tempPoint = /*@__PURE__*/ new THREE.Vector3()
@@ -1041,6 +1045,11 @@ export class WebWorkerRenderer implements MTextBaseRenderer {
       // Keep segment colour on the reconstructed leaf so cad-viewer can
       // rematerialize entity ACI 7 without wiping true inline `\C` overrides.
       object.userData.mtextColor = materialColorSettings.color
+      if (childData.background) {
+        object.userData[MTEXT_BACKGROUND_USERDATA] = true
+        object.renderOrder = MTEXT_BACKGROUND_RENDER_ORDER
+        geometry.userData = { isDecoration: true }
+      }
 
       group.add(object)
     })

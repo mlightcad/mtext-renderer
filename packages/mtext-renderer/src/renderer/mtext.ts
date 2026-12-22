@@ -1,5 +1,6 @@
 import {
   getFonts,
+  MTextColor,
   MTextContext,
   MTextLineAlignment,
   MTextParagraphAlignment,
@@ -37,6 +38,8 @@ import {
   LineLayout,
   MESH_GLYPH_PLACEMENTS_USERDATA,
   type MeshGlyphPlacement,
+  MTEXT_BACKGROUND_RENDER_ORDER,
+  MTEXT_BACKGROUND_USERDATA,
   MTextAttachmentPoint,
   MTextData,
   MTextFlowDirection,
@@ -625,6 +628,7 @@ export class MText extends THREE.Object3D {
     }
 
     this.anchorLayout(object, mtextData, layoutHeight)
+    this.addBackground(object, mtextData, style)
     if (cache && cacheKey) {
       cache.offer(
         cacheKey,
@@ -914,6 +918,67 @@ export class MText extends THREE.Object3D {
     object.updateMatrix()
     object.updateMatrixWorld(true)
     return object
+  }
+
+  /**
+   * Inserts the {@link MTextData.background} fill as the first child of the
+   * anchored layout, so consumers that stack leaves in traversal order keep
+   * it under the glyphs. See {@link MTextBackground} for its extents.
+   */
+  private addBackground(
+    object: THREE.Object3D,
+    mtextData: MTextData,
+    style: TextStyle
+  ) {
+    const background = mtextData.background
+    const height = mtextData.height || style.fixedTextHeight || 0
+    if (!background || !(height > 0)) return
+
+    object.updateWorldMatrix(true, true)
+    const ink = new THREE.Box3().setFromObject(object)
+    this.unionMeshGlyphPlacementBounds(object, ink)
+    if (ink.isEmpty()) return
+
+    let minY = ink.min.y
+    let maxY = ink.max.y
+    object.traverse(obj => {
+      const lines = obj.userData?.lineLayouts as LineLayout[] | undefined
+      lines?.forEach(line => {
+        const baseline = line.y - line.height / 2
+        minY = Math.min(minY, baseline - height / 3)
+        maxY = Math.max(maxY, baseline + (height * 4) / 3)
+      })
+    })
+    const margin = height * (background.margin ?? 1 / 16)
+    const minX = ink.min.x - margin
+    const maxX = ink.max.x + margin
+
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(
+        [minX, minY, 0, maxX, minY, 0, maxX, maxY, 0, minX, maxY, 0],
+        3
+      )
+    )
+    geometry.setIndex([0, 1, 2, 0, 2, 3])
+    geometry.userData = { isDecoration: true }
+
+    const color = new MTextColor()
+    color.rgbValue = background.color
+    const mesh = new THREE.Mesh(
+      geometry,
+      this._styleManager.getMeshBasicMaterial({ ...this._colorSettings, color })
+    )
+    mesh.userData.mtextColor = color
+    mesh.userData[MTEXT_BACKGROUND_USERDATA] = true
+    // Coplanar with the glyphs: three.js sorts opaque objects by renderOrder
+    // before material id, so this keeps the fill from drawing over the text.
+    mesh.renderOrder = MTEXT_BACKGROUND_RENDER_ORDER
+    mesh.layers.enableAll()
+    object.add(mesh)
+    object.children.pop()
+    object.children.unshift(mesh)
   }
 
   private createShapeGroup(shapeData: ShapeData, style: TextStyle) {

@@ -276,6 +276,100 @@ export function isWindowsPathExample(content: string): boolean {
   return content === 'windowsPath'
 }
 
+/** Paragraph styles, width factors, and character spacing. */
+export const COMPLEX_TEXT =
+  '{\\C1;\\W2;Title}\\P{\\C2;This is a paragraph with different styles.}\\P{\\C3;\\W1.5;Subtitle}\\P{\\C4;• First item\\P• Second item\\P• Third item}\\P{\\T2;Absolute character spacing: 2, }{\\T0.2x;Relative character spacing: 0.2}\\P{\\W0.8;Footer text}'
+
+/**
+ * Styled paragraph plus {@link MTextData.background} fill samples.
+ *
+ * @remarks
+ * The top block is {@link COMPLEX_TEXT} with a multi-line fill. The rows below
+ * cover AutoCAD field-style shading on single-line TEXT (`width: Infinity`),
+ * custom margins and colors, non-left attachments, rotation, and ink that
+ * leaves the line band (`\\H`, `\\S`, `\\L`/`\\O`). The last sample has no
+ * background, for comparison.
+ *
+ * @param textFont - Font applied to each entity's {@link TextStyle}.
+ */
+export function createComplexTestData(textFont: string): MTextTestCase[] {
+  const fieldGray = 0x505050
+  const sampleHeight = 18
+  const rowGap = 60
+  const samples: {
+    text: string
+    x?: number
+    mtextData: Partial<MTextData>
+  }[] = [
+    {
+      text: 'Field (TEXT, BaselineLeft): {\\C2;2026-12-22}',
+      mtextData: { background: { color: fieldGray } }
+    },
+    {
+      text: '{\\C3;Margin 0.5 × height}',
+      mtextData: { background: { color: 0x1f4d2e, margin: 0.5 } }
+    },
+    {
+      text: 'MiddleCenter, width 0',
+      x: 200,
+      mtextData: {
+        width: 0,
+        attachmentPoint: MTextAttachmentPoint.MiddleCenter,
+        drawingDirection: MTextFlowDirection.LEFT_TO_RIGHT,
+        background: { color: 0x5a2a2a }
+      }
+    },
+    {
+      text: '{\\C4;Rotated 10°}',
+      mtextData: {
+        rotation: (10 * Math.PI) / 180,
+        background: { color: fieldGray }
+      }
+    },
+    {
+      text: 'Ink outside band: {\\H2x;Big} \\S1/2; x\\S2^; \\LUnder\\l \\OOver\\o',
+      mtextData: { background: { color: 0x2a3a5a } }
+    },
+    {
+      text: 'No background (reference)',
+      mtextData: {}
+    }
+  ]
+
+  return [
+    {
+      mtextData: {
+        text: COMPLEX_TEXT,
+        height: 24,
+        width: 820,
+        position: new THREE.Vector3(70, 530, 0),
+        background: { color: 0x1f2d3d, margin: 0.25 }
+      },
+      textStyle: createStandardTextStyle(textFont, 24)
+    },
+    ...samples.map(({ text, x = 70, mtextData }, index) => ({
+      mtextData: {
+        text,
+        height: sampleHeight,
+        width: Infinity,
+        position: new THREE.Vector3(x, 90 - index * rowGap, 0),
+        attachmentPoint: MTextAttachmentPoint.BaselineLeft,
+        drawingDirection: MTextFlowDirection.BOTTOM_TO_TOP,
+        ...mtextData
+      },
+      textStyle: createStandardTextStyle(textFont, sampleHeight)
+    }))
+  ]
+}
+
+/**
+ * @param content - Example marker from {@link EXAMPLE_TEXTS}.
+ * @returns Whether `content` is the complex / background-fill demo.
+ */
+export function isComplexExample(content: string): boolean {
+  return content === 'complex'
+}
+
 /**
  * Creates ten MText entities arranged in a 3-column grid for batch-render demos.
  *

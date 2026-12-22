@@ -257,10 +257,44 @@ export interface MTextData {
    * `'placement'` is for scene-level InstancedMesh batching (main thread).
    */
   meshGlyphOutputMode?: MeshGlyphOutputMode
+  /** Solid fill drawn behind the laid-out text. Omit for no background. */
+  background?: MTextBackground
+}
+
+/**
+ * Solid fill drawn behind laid-out text, e.g. AutoCAD's field shading.
+ *
+ * Each line is covered from `height / 3` below its baseline to `height / 3`
+ * above its cap height (the single-spaced line box centred on the glyphs),
+ * extended to any ink outside that band. Horizontally the fill spans the
+ * glyph ink plus {@link margin}.
+ *
+ * The fill is the first child of the rendered root (so it is visited before
+ * the glyphs), has `renderOrder` {@link MTEXT_BACKGROUND_RENDER_ORDER}, and
+ * carries `userData[MTEXT_BACKGROUND_USERDATA] = true`. Its
+ * geometry is a decoration, so it stays out of the MText box and char-box
+ * picking.
+ */
+export interface MTextBackground {
+  /** Fill colour as `0xRRGGBB`. */
+  color: number
+  /**
+   * Horizontal margin as a fraction of the text height. Default `1 / 16`.
+   */
+  margin?: number
 }
 
 /** `userData` key for {@link MeshGlyphPlacement} arrays on an MText object. */
 export const MESH_GLYPH_PLACEMENTS_USERDATA = 'meshGlyphPlacements'
+
+/** `userData` flag on the mesh drawn for {@link MTextData.background}. */
+export const MTEXT_BACKGROUND_USERDATA = 'mtextBackground'
+
+/**
+ * `renderOrder` of the {@link MTextData.background} mesh. Below the default
+ * `0` so three.js draws the fill before the coplanar glyphs.
+ */
+export const MTEXT_BACKGROUND_RENDER_ORDER = -1
 
 /**
  * Describes one AutoCAD SHAPE entity for rendering.
