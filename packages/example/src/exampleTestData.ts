@@ -288,7 +288,9 @@ export const COMPLEX_TEXT =
  * cover AutoCAD field-style shading on single-line TEXT (`width: Infinity`),
  * custom margins and colors, non-left attachments, rotation, and ink that
  * leaves the line band (`\\H`, `\\S`, `\\L`/`\\O`). The last sample has no
- * background, for comparison.
+ * background, for comparison. A final row of side-by-side multi-line blocks
+ * (wrapped, tall ink, rotated, TopRight-anchored) exercises the "Bounds"
+ * toggle, which must outline every entity rather than only the last one.
  *
  * @param textFont - Font applied to each entity's {@link TextStyle}.
  */
@@ -296,6 +298,41 @@ export function createComplexTestData(textFont: string): MTextTestCase[] {
   const fieldGray = 0x505050
   const sampleHeight = 18
   const rowGap = 60
+  const boundsHeight = 14
+  const boundsWidth = 220
+  const boundsTopY = 90 - 6 * rowGap - 40
+  const boundsSamples: {
+    x: number
+    mtextData: Partial<MTextData> & { text: string }
+  }[] = [
+    {
+      x: 70,
+      mtextData: {
+        text: '{\\C1;Bounds A}\\PWrapped paragraph: a fixed width of 220 forces this sentence onto several lines.'
+      }
+    },
+    {
+      x: 330,
+      mtextData: {
+        text: '{\\C2;Bounds B}\\P{\\H2x;Tall} ink \\S1/2; x\\S2^;\\P\\LUnder\\l and \\OOver\\o'
+      }
+    },
+    {
+      x: 590,
+      mtextData: {
+        text: '{\\C3;Bounds C}\\PRotated 15°: the box stays axis-aligned around the ink.',
+        rotation: (15 * Math.PI) / 180
+      }
+    },
+    {
+      x: 1070,
+      mtextData: {
+        text: '{\\C4;Bounds D}\\P{\\pqr;TopRight attachment}\\P{\\pqr;right-aligned lines}',
+        attachmentPoint: MTextAttachmentPoint.TopRight,
+        background: { color: 0x3d2f1f }
+      }
+    }
+  ]
   const samples: {
     text: string
     x?: number
@@ -358,6 +395,16 @@ export function createComplexTestData(textFont: string): MTextTestCase[] {
         ...mtextData
       },
       textStyle: createStandardTextStyle(textFont, sampleHeight)
+    })),
+    ...boundsSamples.map(({ x, mtextData }) => ({
+      mtextData: {
+        height: boundsHeight,
+        width: boundsWidth,
+        position: new THREE.Vector3(x, boundsTopY, 0),
+        attachmentPoint: MTextAttachmentPoint.TopLeft,
+        ...mtextData
+      },
+      textStyle: createStandardTextStyle(textFont, boundsHeight)
     }))
   ]
 }
