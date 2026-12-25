@@ -290,7 +290,8 @@ export class FontManager {
    * Lets a draw wait on the default preset only when it will really be used:
    * text fully covered by its own content/style faces (a Latin drawing, or a
    * CJK style naming a CJK face) never blocks on the CJK chain. ASCII is
-   * assumed to be covered, so only characters above U+007F are scanned.
+   * assumed to be covered by any loaded face, so only characters above U+007F
+   * are scanned. When none of `fontNames` is loaded, nothing is covered.
    * Callers should pass `skipChar` for glyphs resolved via
    * {@link symbolFonts} (e.g. `∅` / `°` / `±`) so those do not force a
    * default-preset await.
@@ -298,7 +299,7 @@ export class FontManager {
    * @param text - Text content to scan (escapes already expanded)
    * @param fontNames - Content and style face names already loaded/awaited
    * @param options.skipChar - Return true to ignore a character for this check
-   * @returns True when at least one non-ASCII character is not covered
+   * @returns True when at least one character is not covered
    */
   needsFallbackFor(
     text: string,
@@ -306,6 +307,22 @@ export class FontManager {
     options?: { skipChar?: (char: string) => boolean }
   ): boolean {
     const skipChar = options?.skipChar
+    const named: BaseFont[] = []
+    for (const name of fontNames) {
+      const font = this.loadedFontMap.get(this.normalizeFontName(name))
+      if (font && !named.includes(font)) {
+        named.push(font)
+      }
+    }
+    if (named.length === 0) {
+      // No face of its own (missing font): even ASCII needs the fallback chain.
+      for (const char of text) {
+        if (char.trim() !== '' && !skipChar?.(char)) {
+          return true
+        }
+      }
+      return false
+    }
     let hasWide = false
     for (let i = 0; i < text.length; i++) {
       if (text.charCodeAt(i) > 0x7f) {
@@ -315,13 +332,6 @@ export class FontManager {
     }
     if (!hasWide) {
       return false
-    }
-    const named: BaseFont[] = []
-    for (const name of fontNames) {
-      const font = this.loadedFontMap.get(this.normalizeFontName(name))
-      if (font && !named.includes(font)) {
-        named.push(font)
-      }
     }
     for (const char of text) {
       if (char.charCodeAt(0) <= 0x7f) {
