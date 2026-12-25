@@ -312,6 +312,74 @@ describe('MText attachment anchoring', () => {
     expect(box.max.y).toBeCloseTo(12, 4)
   })
 
+  it('centers a flat glyph stroke on the insertion point under MiddleCenter', () => {
+    // GDT straightness (`{\Fgdt;u}`) is one horizontal stroke at half the cap
+    // height. Its zero-height ink must not fall back to the layout height,
+    // which lifted the stroke by half a line inside FCF frames (handle 1E2C).
+    const textHeight = 24
+    const style: TextStyle = {
+      name: 'default',
+      standardFlag: 0,
+      fixedTextHeight: 0,
+      widthFactor: 1,
+      obliqueAngle: 0,
+      textGenerationFlag: 0,
+      lastHeight: textHeight,
+      font: 'fake',
+      bigFont: ''
+    }
+    const styleManager = {
+      unsupportedTextStyles: {},
+      getMeshBasicMaterial: vi
+        .fn()
+        .mockReturnValue(new THREE.MeshBasicMaterial()),
+      getLineBasicMaterial: vi
+        .fn()
+        .mockReturnValue(new THREE.LineBasicMaterial())
+    }
+    const fontManager = {
+      getFontScaleFactor: () => 1,
+      getFontType: () => 'mesh',
+      findAndReplaceFont: (name: string) => name,
+      getCharShape: (_char: string, _fontName: string, size: number) => ({
+        width: 10,
+        toGeometry: () => {
+          const geometry = new THREE.BufferGeometry()
+          geometry.setAttribute(
+            'position',
+            new THREE.Float32BufferAttribute(
+              [0, size / 2, 0, 10, size / 2, 0, 5, size / 2, 0],
+              3
+            )
+          )
+          return geometry
+        }
+      }),
+      getNotFoundTextShape: () => undefined
+    }
+
+    const mtext = new MText(
+      {
+        text: 'u',
+        height: textHeight,
+        width: 0,
+        position: { x: 0, y: 0, z: 0 },
+        attachmentPoint: MTextAttachmentPoint.MiddleCenter
+      },
+      style,
+      styleManager as any,
+      fontManager as any,
+      createDefaultColorSettings()
+    )
+
+    mtext.syncDraw()
+    const box = createGeometryBox(mtext)
+
+    expect(box.isEmpty()).toBe(false)
+    expect(box.min.y).toBeCloseTo(0, 4)
+    expect(box.max.y).toBeCloseTo(0, 4)
+  })
+
   it.each([
     [MTextAttachmentPoint.TopLeft, 0, 100, -24, 0],
     [MTextAttachmentPoint.TopCenter, -50, 50, -24, 0],
@@ -652,7 +720,6 @@ describe('MText attachment anchoring', () => {
       }
     ]
     renderRoot.add(placementOwner)
-
     ;(mtext as any).anchorLayout(
       renderRoot,
       {

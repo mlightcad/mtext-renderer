@@ -1209,7 +1209,8 @@ export class MText extends THREE.Object3D {
    * Line-layout boxes include inter-line leading that is useful for hit testing, but
    * that leading must not become extra padding above the first rendered line when
    * aligning to top/middle/bottom attachment points. This method therefore prefers the
-   * visible geometry height from `geometryBox` when it is non-empty, and only falls
+   * visible geometry height from `geometryBox` when it is non-empty (including a
+   * zero-height box for flat ink such as a lone horizontal stroke), and only falls
    * back to `layoutHeight` when there are no measurable glyphs (e.g. empty or
    * whitespace-only runs).
    *
@@ -1218,7 +1219,7 @@ export class MText extends THREE.Object3D {
    * @param width - Column width used for horizontal anchoring when finite and
    *   positive; if not, horizontal extents are taken from `geometryBox`.
    * @param layoutHeight - Total laid-out height from {@link MTextProcessor} when
-   *   geometry height is unavailable or zero.
+   *   no geometry is available.
    * @param geometryBox - Axis-aligned bounds of rendered primitives under `object`,
    *   typically from {@link THREE.Box3.setFromObject}.
    * @param flowDirection - Optional flow; when {@link MTextFlowDirection.BOTTOM_TO_TOP},
@@ -1257,11 +1258,15 @@ export class MText extends THREE.Object3D {
       })
     })
 
+    // Flat ink (a lone horizontal stroke such as the GDT straightness symbol)
+    // has zero height but is still the frame. Mixing its top edge with the
+    // layout height would drop the frame center below the stroke and lift it
+    // by half a line under Middle* attachments.
     const geometryHeight = geometryBox.isEmpty()
-      ? 0
+      ? NaN
       : geometryBox.max.y - geometryBox.min.y
     const frameHeight =
-      Number.isFinite(geometryHeight) && geometryHeight > 0
+      Number.isFinite(geometryHeight) && geometryHeight >= 0
         ? geometryHeight
         : Number.isFinite(layoutHeight) && layoutHeight > 0
           ? layoutHeight
