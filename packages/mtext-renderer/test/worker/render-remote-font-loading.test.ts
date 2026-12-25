@@ -840,12 +840,22 @@ describe('MText.asyncDraw fallback-chain gating', () => {
   }
 
   it('does not wait for the default preset when the text is ASCII', async () => {
+    ;(FontManager.instance as any).loadedFontMap.set('arial', createFakeFont())
     const { settled, draw } = await drawSettles('\\fArial|Hello')
     expect(settled()).toBe(true)
     expect(requestFonts).toHaveBeenCalledWith(
       expect.arrayContaining(['simkai', 'amgdt'])
     )
     await draw
+  })
+
+  it('waits for the default preset when the own face of ASCII text is missing', async () => {
+    // Requested, but in no catalog: without a fallback the text draws nothing.
+    const { settled, draw } = await drawSettles('\\fMissing|Hello')
+    expect(settled()).toBe(false)
+    releaseDefault()
+    await draw
+    expect(settled()).toBe(true)
   })
 
   it('waits for the default preset when no own face covers the text', async () => {

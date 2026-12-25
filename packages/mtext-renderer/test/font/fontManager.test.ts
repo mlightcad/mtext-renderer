@@ -1171,6 +1171,24 @@ describe('FontManager.needsFallbackFor', () => {
     expect(manager.needsFallbackFor('图', ['missing'])).toBe(true)
   })
 
+  it('returns true for ASCII text when none of the named faces is loaded', () => {
+    const manager = FontManager.instance as any
+
+    expect(manager.needsFallbackFor('Hello 123', ['missing'])).toBe(true)
+    expect(manager.needsFallbackFor('Hello 123', [])).toBe(true)
+  })
+
+  it('returns false for blank or symbol-only text without a loaded face', () => {
+    const manager = FontManager.instance as any
+
+    expect(manager.needsFallbackFor(' \n', ['missing'])).toBe(false)
+    expect(
+      manager.needsFallbackFor('∅', ['missing'], {
+        skipChar: (char: string) => char === '∅'
+      })
+    ).toBe(false)
+  })
+
   it('ignores characters skipped by skipChar (symbol literals)', () => {
     const manager = FontManager.instance as any
     manager.loadedFontMap.set(
