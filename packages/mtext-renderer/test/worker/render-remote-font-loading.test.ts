@@ -839,7 +839,14 @@ describe('MText.asyncDraw fallback-chain gating', () => {
     return { settled: () => settled, draw, mtext }
   }
 
+  // Style primary and the inline face used by most cases below.
+  const loadOwnFaces = () => {
+    ;(FontManager.instance as any).loadedFontMap.set('txt', createFakeFont())
+    ;(FontManager.instance as any).loadedFontMap.set('arial', createFakeFont())
+  }
+
   it('does not wait for the default preset when the text is ASCII', async () => {
+    loadOwnFaces()
     const { settled, draw } = await drawSettles('\\fArial|Hello')
     expect(settled()).toBe(true)
     expect(requestFonts).toHaveBeenCalledWith(
@@ -848,7 +855,53 @@ describe('MText.asyncDraw fallback-chain gating', () => {
     await draw
   })
 
+  it('waits for the default preset when the own face of ASCII text is missing', async () => {
+    // Requested, but in no catalog: without a fallback the text draws nothing.
+    const { settled, draw } = await drawSettles('\\fMissing|Hello')
+    expect(settled()).toBe(false)
+    releaseDefault()
+    await draw
+    expect(settled()).toBe(true)
+  })
+
+  it('waits for the default preset when only the inline face of ASCII text is missing', async () => {
+    // The loaded style face does not draw the run: `\fMissing` is replaced by
+    // a default face.
+    ;(FontManager.instance as any).loadedFontMap.set('txt', createFakeFont())
+    const { settled, draw } = await drawSettles('\\fMissing|Hello')
+    expect(settled()).toBe(false)
+    releaseDefault()
+    await draw
+    expect(settled()).toBe(true)
+  })
+
+  it('waits for the default preset when the style primary is missing but its bigfont is loaded', async () => {
+    const hasChar = vi.fn((char: string) => /[\u4e00-\u9fff]/.test(char))
+    ;(FontManager.instance as any).loadedFontMap.set(
+      'hztxt',
+      createFakeFont({ hasChar, data: { header: {} } })
+    )
+    const { settled, draw } = await drawSettles('Hello')
+    expect(settled()).toBe(false)
+    releaseDefault()
+    await draw
+    expect(settled()).toBe(true)
+  })
+
+  it('does not wait for the default preset when a missing face is mapped to a loaded one', async () => {
+    loadOwnFaces()
+    FontManager.instance.setFontMapping({ missing: 'arial' })
+    try {
+      const { settled, draw } = await drawSettles('\\fMissing|Hello')
+      expect(settled()).toBe(true)
+      await draw
+    } finally {
+      FontManager.instance.setFontMapping({})
+    }
+  })
+
   it('waits for the default preset when no own face covers the text', async () => {
+    loadOwnFaces()
     const { settled, draw } = await drawSettles('\\fArial|图层')
     expect(settled()).toBe(false)
     // Symbol preset alone must not finish a CJK-default await.
@@ -863,6 +916,7 @@ describe('MText.asyncDraw fallback-chain gating', () => {
   })
 
   it('waits for the default preset when CJK arrives via \\U+ escapes', async () => {
+    loadOwnFaces()
     const { settled, draw } = await drawSettles('\\fArial|\\U+56FE\\U+5C42')
     expect(settled()).toBe(false)
     releaseDefault()
@@ -871,28 +925,49 @@ describe('MText.asyncDraw fallback-chain gating', () => {
   })
 
   it('awaits only symbol fonts for %%c without blocking on the CJK preset', async () => {
+    loadOwnFaces()
     const { settled, draw } = await drawSettles('\\fArial|%%c 12.5')
     expect(settled()).toBe(false)
-    // Releasing the CJK preset alone must not finish the draw.
-    releaseDefault()
-    for (let i = 0; i < 10; i++) {
-      await Promise.resolve()
-    }
-    expect(settled()).toBe(false)
+    // The CJK preset stays pending: the symbol preset alone finishes the draw.
     releaseSymbol()
     await draw
     expect(settled()).toBe(true)
   })
 
   it('awaits only symbol fonts for literal diameter / degree glyphs', async () => {
+    loadOwnFaces()
     const { settled, draw } = await drawSettles('\\fArial|∅ 12.5°')
     expect(settled()).toBe(false)
-    releaseDefault()
+    releaseSymbol()
+    await draw
+    expect(settled()).toBe(true)
+  })
+
+  it('does not latch the fallback answer during a lazy draw before own faces load', async () => {
+    FontManager.instance.awaitFontsBeforeDraw = false
+    const { draw, mtext } = await drawSettles('\\fArial|Hello')
+    await draw
+    loadOwnFaces()
+
+    let secondSettled = false
+    const second = mtext.asyncDraw({ awaitFonts: true }).then(() => {
+      secondSettled = true
+    })
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve()
+    }
+    expect(secondSettled).toBe(true)
+    await second
+  })
+
+  it('awaits both presets for %%c when the own face is missing', async () => {
+    const { settled, draw } = await drawSettles('\\fMissing|%%c 12.5')
+    releaseSymbol()
     for (let i = 0; i < 10; i++) {
       await Promise.resolve()
     }
     expect(settled()).toBe(false)
-    releaseSymbol()
+    releaseDefault()
     await draw
     expect(settled()).toBe(true)
   })
