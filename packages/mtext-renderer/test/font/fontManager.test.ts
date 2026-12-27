@@ -4,9 +4,12 @@ vi.mock('../../src/cache', () => ({
   FontCacheManager: {
     instance: {
       get: vi.fn().mockResolvedValue(undefined),
+      getMeta: vi.fn().mockResolvedValue(undefined),
       set: vi.fn().mockResolvedValue(undefined),
       delete: vi.fn().mockResolvedValue(undefined),
       getAll: vi.fn().mockResolvedValue([]),
+      getAllMeta: vi.fn().mockResolvedValue([]),
+      updateAliases: vi.fn().mockResolvedValue(false),
       find: vi.fn().mockResolvedValue(undefined),
       has: vi.fn().mockResolvedValue(false)
     }
@@ -109,7 +112,7 @@ describe('FontManager', () => {
     ]
     const loader = createFontLoader('https://cdn.example.com/fonts/')
     vi.mocked(loader.getAvailableFonts).mockResolvedValue(fonts)
-    vi.mocked(FontCacheManager.instance.getAll).mockResolvedValue([])
+    vi.mocked(FontCacheManager.instance.getAllMeta).mockResolvedValue([])
     const manager = FontManager.instance
 
     manager.setFontLoader(loader)
@@ -137,18 +140,18 @@ describe('FontManager', () => {
         url: 'https://cdn.example.com/fonts/romans.shx'
       }
     ])
-    vi.mocked(FontCacheManager.instance.getAll).mockResolvedValue([
+    vi.mocked(FontCacheManager.instance.getAllMeta).mockResolvedValue([
       {
         name: 'customfont',
         alias: ['customfont', 'MyCustom'],
         type: 'shx',
-        data: new ArrayBuffer(4)
+        byteLength: 4
       },
       {
         name: 'romans',
         alias: ['Romans'],
         type: 'shx',
-        data: new ArrayBuffer(4)
+        byteLength: 4
       }
     ])
     FontManager.instance.setFontLoader(loader)
@@ -672,9 +675,16 @@ describe('FontManager', () => {
         cacheStore.set(name, fontData)
       }
     )
-    vi.mocked(FontCacheManager.instance.getAll).mockImplementation(async () => [
-      ...cacheStore.values()
-    ])
+    vi.mocked(FontCacheManager.instance.getAllMeta).mockImplementation(
+      async () =>
+        [...cacheStore.values()].map(font => ({
+          name: font.name,
+          alias: font.alias ?? [],
+          type: font.type,
+          encoding: font.encoding,
+          byteLength: font.data.byteLength
+        }))
+    )
 
     const loader = createFontLoader('https://cdn.example.com/fonts/')
     vi.mocked(loader.getAvailableFonts).mockResolvedValue([
@@ -900,12 +910,11 @@ describe('FontManager', () => {
     manager.loader = {
       loadAsync: vi.fn()
     }
-    vi.mocked(FontCacheManager.instance.get).mockResolvedValue({
+    vi.mocked(FontCacheManager.instance.getMeta).mockResolvedValue({
       name: 'noto-sans-kr',
       alias: ['noto-sans-kr'],
-      type: 'mesh' as const,
-      encoding: undefined,
-      data: new ArrayBuffer(4)
+      type: 'mesh',
+      byteLength: 4
     })
 
     const statuses = await FontManager.instance.loadFonts({
@@ -921,16 +930,14 @@ describe('FontManager', () => {
     expect(FontManager.instance.isFontLoaded('malgun')).toBe(true)
     expect(FontManager.instance.isFontLoaded('Malgun Gothic')).toBe(true)
     expect(FontManager.instance.getFontByName('malgun')).toBe(font)
-    expect(FontCacheManager.instance.set).toHaveBeenCalledWith(
+    expect(FontCacheManager.instance.updateAliases).toHaveBeenCalledWith(
       'noto-sans-kr',
-      expect.objectContaining({
-        alias: expect.arrayContaining([
-          'noto-sans-kr',
-          'malgun',
-          'malgungothic',
-          'Malgun Gothic'
-        ])
-      })
+      expect.arrayContaining([
+        'noto-sans-kr',
+        'malgun',
+        'malgungothic',
+        'Malgun Gothic'
+      ])
     )
     expect(statuses[0].status).toBe('Success')
   })
@@ -950,6 +957,12 @@ describe('FontManager', () => {
       loadAsync: vi.fn()
     }
     vi.mocked(FontCacheManager.instance.get).mockResolvedValue(cachedFontData)
+    vi.mocked(FontCacheManager.instance.getMeta).mockResolvedValue({
+      name: 'noto-sans-kr',
+      alias: ['noto-sans-kr'],
+      type: 'mesh',
+      byteLength: 4
+    })
     vi.mocked(FontFactory.instance.createFont).mockReturnValue(font as any)
 
     const statuses = await FontManager.instance.loadFonts({
@@ -963,15 +976,9 @@ describe('FontManager', () => {
     expect(FontManager.instance.isFontLoaded('noto-sans-kr')).toBe(true)
     expect(FontManager.instance.isFontLoaded('malgun')).toBe(true)
     expect(FontManager.instance.getFontByName('malgun')).toBe(font)
-    expect(FontCacheManager.instance.set).toHaveBeenCalledWith(
+    expect(FontCacheManager.instance.updateAliases).toHaveBeenCalledWith(
       'noto-sans-kr',
-      expect.objectContaining({
-        alias: expect.arrayContaining([
-          'noto-sans-kr',
-          'malgun',
-          'malgungothic'
-        ])
-      })
+      expect.arrayContaining(['noto-sans-kr', 'malgun', 'malgungothic'])
     )
     expect(statuses[0].status).toBe('Success')
   })

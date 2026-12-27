@@ -414,7 +414,9 @@ export class FontManager {
       fontMap.set(key, { ...font, source: 'remote' })
     }
 
-    const cachedFonts = await FontCacheManager.instance.getAll()
+    // Metadata only — never pull every cached binary into the heap just to
+    // list cache-only faces that are absent from fonts.json.
+    const cachedFonts = await FontCacheManager.instance.getAllMeta()
     for (const cached of cachedFonts) {
       const key = cached.name.toLowerCase()
       if (fontMap.has(key)) {
@@ -1494,24 +1496,13 @@ export class FontManager {
     if (!this.enableFontCache) {
       return
     }
-    const data = await FontCacheManager.instance.get(fontName)
-    if (!data) {
-      return
-    }
+    // Metadata-only read + compare; unchanged aliases never touch the binary.
+    // Missing meta with a present binary is healed inside updateAliases.
+    const meta = await FontCacheManager.instance.getMeta(fontName)
     const mergedAlias = [
-      ...new Set([...(data.alias ?? []), ...catalogNames, fontName])
+      ...new Set([...(meta?.alias ?? []), ...catalogNames, fontName])
     ]
-    const previous = data.alias ?? []
-    if (
-      mergedAlias.length === previous.length &&
-      mergedAlias.every(name => previous.includes(name))
-    ) {
-      return
-    }
-    await FontCacheManager.instance.set(fontName, {
-      ...data,
-      alias: mergedAlias
-    })
+    await FontCacheManager.instance.updateAliases(fontName, mergedAlias)
   }
 
   /**
@@ -1652,10 +1643,15 @@ export class FontManager {
     if (this.loadedFontMap.size !== 0) {
       return
     }
-    const fontFileDatas = await FontCacheManager.instance.getAll()
-    for (const fontFileData of fontFileDatas) {
-      const { name } = fontFileData
+    // Filter by metadata first so fonts outside `fileNames` are never loaded.
+    const metas = await FontCacheManager.instance.getAllMeta()
+    for (const meta of metas) {
+      const { name } = meta
       if (this.fileNames && !this.fileNames.includes(name)) {
+        continue
+      }
+      const fontFileData = await FontCacheManager.instance.get(name)
+      if (!fontFileData) {
         continue
       }
       const font = FontFactory.instance.createFont(fontFileData)
@@ -1663,7 +1659,9 @@ export class FontManager {
     }
   }
 
-  private cachedFontDataToFontInfo(data: FontData): FontInfo {
+  private cachedFontDataToFontInfo(
+    data: Pick<FontData, 'name' | 'alias' | 'type' | 'encoding'>
+  ): FontInfo {
     const file = `${data.name}.${data.type === 'shx' ? 'shx' : 'ttf'}`
     const names =
       data.alias && data.alias.length > 0 ? [...data.alias] : [data.name]
