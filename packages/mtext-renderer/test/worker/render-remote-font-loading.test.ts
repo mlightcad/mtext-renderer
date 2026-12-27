@@ -526,6 +526,29 @@ describe('render remote font loading', () => {
     renderer.destroy()
   })
 
+  it('WebWorkerRenderer preloads default fonts once for draws that start together', async () => {
+    FontManager.instance.lazyFontLoading = false
+    const renderer = new WebWorkerRenderer({ poolSize: 2, timeOut: 5000 })
+    const draw = () =>
+      renderer.asyncRenderMText(
+        minimalMTextData,
+        minimalTextStyle,
+        createDefaultColorSettings()
+      )
+
+    await Promise.all([draw(), draw(), draw()])
+    await draw()
+
+    const loadFontsCount = workerInstances
+      .flatMap(worker => worker.postMessage.mock.calls)
+      .filter(
+        ([message]) => (message as { type?: string }).type === 'loadFonts'
+      ).length
+    expect(loadFontsCount).toBe(1)
+
+    renderer.destroy()
+  })
+
   it('WebWorkerRenderer forwards worker fontLoaded to main FontManager', async () => {
     const renderer = new WebWorkerRenderer({ poolSize: 1, timeOut: 5000 })
     const listener = vi.fn()

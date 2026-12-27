@@ -326,6 +326,8 @@ export class WebWorkerRenderer implements MTextBaseRenderer {
   private timeOut: number
   private readyPromise: Promise<void> | null = null
   private isInitialized: boolean
+  /** Initialization in progress, shared by all draws that start meanwhile. */
+  private initializing?: Promise<void>
   private defaultStyleManager: StyleManager
   /**
    * Fonts known to be present in a given worker isolate after an explicit
@@ -377,14 +379,24 @@ export class WebWorkerRenderer implements MTextBaseRenderer {
   }
 
   private async ensureInitialized() {
-    if (!this.isInitialized) {
-      // Non-lazy mode still needs default/symbol fonts before the first draw.
-      // Lazy mode schedules them on demand inside each worker.
-      if (!FontManager.instance.lazyFontLoading) {
-        await this.loadFonts(FontManager.instance.getFontsToLoad())
-      }
-      this.isInitialized = true
+    if (this.isInitialized) {
+      return
     }
+    // Draws started together must share one run: each loadFonts message makes
+    // a worker parse the default fonts again.
+    this.initializing ??= this.initialize().finally(() => {
+      this.initializing = undefined
+    })
+    await this.initializing
+  }
+
+  private async initialize() {
+    // Non-lazy mode still needs default/symbol fonts before the first draw.
+    // Lazy mode schedules them on demand inside each worker.
+    if (!FontManager.instance.lazyFontLoading) {
+      await this.loadFonts(FontManager.instance.getFontsToLoad())
+    }
+    this.isInitialized = true
   }
 
   /**
