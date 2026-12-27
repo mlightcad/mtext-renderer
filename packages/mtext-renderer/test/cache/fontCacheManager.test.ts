@@ -222,7 +222,7 @@ describe('FontCacheManager metadata store', () => {
     )
   })
 
-  it('migrates existing fonts into fontMeta when upgrading from v2', async () => {
+  it('upgrades from v2 without reading binaries, then backfills meta on demand', async () => {
     // Seed a v2 database that only has the fonts store.
     const v2 = await openDB(DATABASE_NAME, 2, {
       upgrade(db) {
@@ -231,25 +231,53 @@ describe('FontCacheManager metadata store', () => {
         }
       }
     })
-    await v2.put(
-      DB_STORES.fonts,
-      makeFont('legacy', {
-        alias: ['legacy', 'OldFace'],
-        data: new ArrayBuffer(24)
-      })
-    )
+    for (let i = 0; i < 8; i++) {
+      await v2.put(
+        DB_STORES.fonts,
+        makeFont(`legacy-${i}`, {
+          alias: [`legacy-${i}`, `OldFace-${i}`],
+          data: new ArrayBuffer(24 + i)
+        })
+      )
+    }
     v2.close()
 
     const cache = FontCacheManager.instance
+    const db = await (
+      cache as unknown as {
+        getDatabase: () => Promise<{
+          getAll: (store: string) => Promise<unknown[]>
+        }>
+      }
+    ).getDatabase()
+    // Schema upgrade only creates an empty fontMeta store.
+    expect(await db.getAll(DB_STORES.fontMeta)).toEqual([])
+
+    const yieldSpy = vi.spyOn(
+      FontCacheManager as unknown as {
+        yieldToEventLoop: () => Promise<void>
+      },
+      'yieldToEventLoop'
+    )
+
     const metas = await cache.getAllMeta()
-    expect(metas).toEqual([
-      expect.objectContaining({
-        name: 'legacy',
-        alias: ['legacy', 'OldFace'],
-        type: 'shx',
-        byteLength: 24
-      })
-    ])
-    expect((await cache.get('legacy'))?.data).toBeInstanceOf(ArrayBuffer)
+    expect(metas).toHaveLength(8)
+    expect(yieldSpy.mock.calls.length).toBeGreaterThanOrEqual(8)
+    expect(metas).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'legacy-0',
+          alias: ['legacy-0', 'OldFace-0'],
+          type: 'shx',
+          byteLength: 24
+        }),
+        expect.objectContaining({
+          name: 'legacy-7',
+          byteLength: 31
+        })
+      ])
+    )
+    expect((await cache.get('legacy-0'))?.data).toBeInstanceOf(ArrayBuffer)
+    yieldSpy.mockRestore()
   })
 })

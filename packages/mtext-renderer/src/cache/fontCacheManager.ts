@@ -1,4 +1,4 @@
-import { type IDBPDatabase, type IDBPTransaction, openDB } from 'idb'
+import { type IDBPDatabase, openDB } from 'idb'
 
 import { getFileNameWithoutExtension } from '../common'
 import { FontData } from '../font'
@@ -6,18 +6,16 @@ import { getSourceByteLength } from '../memory/estimateGeometryBytes'
 import type { IndexedDbFontCacheStats } from '../memory/types'
 import { DB_STORES, DbFontCacheSchema, dbSchema, FontCacheMeta } from './schema'
 
-type VersionChangeTx = IDBPTransaction<
-  DbFontCacheSchema,
-  Array<'fonts' | 'fontMeta'>,
-  'versionchange'
->
-
 /**
  * A simple font cache interface that provides map-like operations for font data.
  *
  * Font binaries live in the `fonts` store. A parallel `fontMeta` store holds
  * only names, aliases, type, encoding, and byte length so catalog / alias /
  * stats paths never load every cached font into the JS heap.
+ *
+ * Schema upgrades only create `fontMeta`. Existing rows are backfilled after
+ * open, one font at a time with an event-loop yield between each, so a large
+ * cache does not freeze the tab during versionchange.
  */
 export class FontCacheManager {
   private static readonly DATABASE_NAME = 'mlightcad'
@@ -26,6 +24,8 @@ export class FontCacheManager {
   private static _instance: FontCacheManager | undefined
   private db: IDBPDatabase<DbFontCacheSchema> | undefined
   private isClosing: boolean = false
+  /** Shared in-flight meta backfill / heal. */
+  private metaBackfillPromise: Promise<void> | undefined
 
   private constructor() {
     // Close IndexedDB on page leave. Prefer pagehide over unload — Chrome
@@ -141,11 +141,11 @@ export class FontCacheManager {
 
   /**
    * Gets metadata for every cached font without loading binary payloads.
-   * Heals drift between the fonts and fontMeta stores before returning.
+   * Waits for any in-flight meta backfill so alias / catalog views are complete.
    */
   public async getAllMeta(): Promise<FontCacheMeta[]> {
     const db = await this.getDatabase()
-    await this.healMetaStore(db)
+    await this.ensureMetaBackfill(db)
     return await db.getAll(DB_STORES.fontMeta)
   }
 
@@ -253,6 +253,7 @@ export class FontCacheManager {
         this.db.close()
         this.db = undefined
       }
+      this.metaBackfillPromise = undefined
     } finally {
       this.isClosing = false
     }
@@ -282,8 +283,8 @@ export class FontCacheManager {
       FontCacheManager.DATABASE_NAME,
       FontCacheManager.DATABASE_VERSION,
       {
-        upgrade: (db, oldVersion, newVersion, transaction) =>
-          this.handleUpgrade(db, oldVersion, newVersion, transaction),
+        upgrade: (db, oldVersion, newVersion) =>
+          this.handleUpgrade(db, oldVersion, newVersion),
         blocked() {
           console.warn(
             'Database upgrade blocked - please close other tabs using the application'
@@ -300,15 +301,15 @@ export class FontCacheManager {
   }
 
   /**
-   * Applies all schema versions that are greater than the old version and less than or equal to the new version.
-   * Returns a promise when a data migration must finish before the versionchange transaction commits.
+   * Applies schema versions greater than oldVersion. Data migration for
+   * fontMeta is intentionally deferred to {@link ensureMetaBackfill} so the
+   * versionchange transaction stays cheap.
    */
   private handleUpgrade(
     db: IDBPDatabase<DbFontCacheSchema>,
     oldVersion: number,
-    newVersion: number | null,
-    transaction: VersionChangeTx
-  ): void | Promise<void> {
+    newVersion: number | null
+  ): void {
     const upgrades = dbSchema.filter(
       schema =>
         schema.version > oldVersion &&
@@ -317,12 +318,6 @@ export class FontCacheManager {
 
     for (const upgrade of upgrades) {
       this.applySchemaVersion(db, upgrade)
-    }
-
-    // Populate fontMeta from existing fonts when upgrading into v3+.
-    // Must be awaited so idb keeps the versionchange transaction open.
-    if (oldVersion < 3 && (!newVersion || newVersion >= 3)) {
-      return this.migrateFontsToMeta(transaction)
     }
   }
 
@@ -341,24 +336,27 @@ export class FontCacheManager {
   }
 
   /**
-   * One-shot upgrade path: copy metadata out of every fonts record.
-   * Uses the versionchange transaction so both stores stay consistent.
+   * Ensures fontMeta matches fonts. Concurrent callers share one run.
    */
-  private async migrateFontsToMeta(
-    transaction: VersionChangeTx
+  private ensureMetaBackfill(
+    db: IDBPDatabase<DbFontCacheSchema>
   ): Promise<void> {
-    const fontsStore = transaction.objectStore(DB_STORES.fonts)
-    const metaStore = transaction.objectStore(DB_STORES.fontMeta)
-    let cursor = await fontsStore.openCursor()
-    while (cursor) {
-      await metaStore.put(this.toMeta(cursor.value))
-      cursor = await cursor.continue()
+    if (!this.metaBackfillPromise) {
+      const run = this.healMetaStore(db).finally(() => {
+        if (this.metaBackfillPromise === run) {
+          this.metaBackfillPromise = undefined
+        }
+      })
+      this.metaBackfillPromise = run
     }
+    return this.metaBackfillPromise
   }
 
   /**
-   * Heals drift between fonts and fontMeta (interrupted upgrade, partial write).
-   * Compares store keys first; only mismatched keys load or delete values.
+   * Heals drift between fonts and fontMeta (v2→v3 upgrade, partial write).
+   *
+   * Missing meta rows are filled one font at a time. Each binary is released
+   * before the next read, and the event loop is yielded so the tab can paint.
    */
   private async healMetaStore(
     db: IDBPDatabase<DbFontCacheSchema>
@@ -376,28 +374,30 @@ export class FontCacheManager {
       return
     }
 
-    const tx = db.transaction(
-      [DB_STORES.fonts, DB_STORES.fontMeta],
-      'readwrite'
-    )
-    const fontsStore = tx.objectStore(DB_STORES.fonts)
-    const metaStore = tx.objectStore(DB_STORES.fontMeta)
-    const ops: Promise<unknown>[] = []
+    // Orphan meta rows are tiny — clear them in one shot.
+    if (orphanMeta.length > 0) {
+      const tx = db.transaction(DB_STORES.fontMeta, 'readwrite')
+      await Promise.all([
+        ...orphanMeta.map(key => tx.store.delete(key)),
+        tx.done
+      ])
+    }
 
     for (const key of missingMeta) {
-      ops.push(
-        fontsStore.get(key).then(font => {
-          if (font) {
-            return metaStore.put(this.toMeta(font))
-          }
-          return undefined
-        })
-      )
+      if (this.isClosing || this.db !== db) {
+        return
+      }
+      const font = await db.get(DB_STORES.fonts, key)
+      if (font) {
+        await db.put(DB_STORES.fontMeta, this.toMeta(font))
+      }
+      // Let the renderer paint / handle input between large binary reads.
+      await FontCacheManager.yieldToEventLoop()
     }
-    for (const key of orphanMeta) {
-      ops.push(metaStore.delete(key))
-    }
-    await Promise.all([...ops, tx.done])
+  }
+
+  private static yieldToEventLoop(): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, 0))
   }
 
   private toMeta(fontData: FontData): FontCacheMeta {
