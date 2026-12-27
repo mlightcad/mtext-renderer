@@ -289,9 +289,15 @@ export class FontManager {
    *
    * Lets a draw wait on the default preset only when it will really be used:
    * text fully covered by its own content/style faces (a Latin drawing, or a
-   * CJK style naming a CJK face) never blocks on the CJK chain. ASCII is
-   * assumed to be covered by any loaded face, so only characters above U+007F
-   * are scanned. When none of `fontNames` is loaded, nothing is covered.
+   * CJK style naming a CJK face) never blocks on the CJK chain.
+   *
+   * A missing primary face is replaced by a default face (see
+   * {@link findAndReplaceFont}), so then every visible character needs the
+   * chain, ASCII included. Otherwise ASCII is assumed to be covered by the
+   * primary faces, and only characters above U+007F are scanned against the
+   * loaded faces in `fontNames`. Faces mapped via {@link setFontMapping} to a
+   * loaded face count as loaded.
+   *
    * Callers should pass `skipChar` for glyphs resolved via
    * {@link symbolFonts} (e.g. `∅` / `°` / `±`) so those do not force a
    * default-preset await.
@@ -299,23 +305,32 @@ export class FontManager {
    * @param text - Text content to scan (escapes already expanded)
    * @param fontNames - Content and style face names already loaded/awaited
    * @param options.skipChar - Return true to ignore a character for this check
+   * @param options.primaryFontNames - Faces that draw runs as the primary font
+   *   (style font, inline `\f` faces); a primary is missing when any of these
+   *   is not loaded. When omitted, a primary is missing only when none of
+   *   `fontNames` is loaded.
    * @returns True when at least one character is not covered
    */
   needsFallbackFor(
     text: string,
     fontNames: readonly string[],
-    options?: { skipChar?: (char: string) => boolean }
+    options?: {
+      skipChar?: (char: string) => boolean
+      primaryFontNames?: readonly string[]
+    }
   ): boolean {
     const skipChar = options?.skipChar
     const named: BaseFont[] = []
     for (const name of fontNames) {
-      const font = this.loadedFontMap.get(this.normalizeFontName(name))
+      const font = this.getLoadedFace(name)
       if (font && !named.includes(font)) {
         named.push(font)
       }
     }
-    if (named.length === 0) {
-      // No face of its own (missing font): even ASCII needs the fallback chain.
+    const primaryMissing = options?.primaryFontNames
+      ? options.primaryFontNames.some(name => !this.getLoadedFace(name))
+      : named.length === 0
+    if (primaryMissing) {
       for (const char of text) {
         if (char.trim() !== '' && !skipChar?.(char)) {
           return true
@@ -352,6 +367,19 @@ export class FontManager {
       }
     }
     return false
+  }
+
+  /** Loaded face for `fontName`, directly or through {@link setFontMapping}. */
+  private getLoadedFace(fontName: string): BaseFont | undefined {
+    const key = this.normalizeFontName(fontName)
+    const font = this.loadedFontMap.get(key)
+    if (font) {
+      return font
+    }
+    const mapped = this.fontMapping[fontName] ?? this.fontMapping[key]
+    return mapped
+      ? this.loadedFontMap.get(this.normalizeFontName(mapped))
+      : undefined
   }
 
   /**

@@ -335,12 +335,16 @@ export class MText extends THREE.Object3D {
         // dedupes in-flight loads, so awaiting symbol faces alone returns
         // once amgdt is ready even if simkai is still fetching in the
         // overlapped full-chain request.
-        const awaitFallbackFonts = this.fallbackFontsToAwait(
-          fontsForCoverage,
-          defaultFallbackFonts,
-          symbolFallbackFonts
-        )
-        if (awaitFonts && awaitFallbackFonts.length > 0) {
+        // Only scan once own faces are settled: the memoized coverage answer
+        // would otherwise latch onto faces that are still loading.
+        const awaitFallbackFonts = awaitFonts
+          ? this.fallbackFontsToAwait(
+              fontsForCoverage,
+              defaultFallbackFonts,
+              symbolFallbackFonts
+            )
+          : []
+        if (awaitFallbackFonts.length > 0) {
           const wait = () => this._fontManager.requestFonts(awaitFallbackFonts)
           if (TextRenderProfiler.enabled) {
             await TextRenderProfiler.timeAsync('requestFontsMs', wait)
@@ -465,10 +469,29 @@ export class MText extends THREE.Object3D {
       this._needsDefaultFallbackFonts = this._fontManager.needsFallbackFor(
         this.drawableText(),
         fontNames,
-        { skipChar: char => getLiteralPercentSymbolData(char) != null }
+        {
+          skipChar: char => getLiteralPercentSymbolData(char) != null,
+          primaryFontNames: this.primaryFontNames()
+        }
       )
     }
     return this._needsDefaultFallbackFonts
+  }
+
+  /**
+   * Faces that draw runs as the primary font: the style font plus the part
+   * before the comma of each inline `\f` / `\F` family (the part after it is
+   * a big font, and an empty part restores the style font).
+   */
+  private primaryFontNames(): string[] {
+    const names = [this.getFontName(this._style.font) ?? '']
+    for (const family of getFonts(this._mtextData.text || '', false)) {
+      const primary = family.split(',')[0].trim()
+      if (primary) {
+        names.push(primary)
+      }
+    }
+    return [...new Set(names)]
   }
 
   /**
