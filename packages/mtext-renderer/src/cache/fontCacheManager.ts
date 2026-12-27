@@ -4,10 +4,18 @@ import { getFileNameWithoutExtension } from '../common'
 import { FontData } from '../font'
 import { getSourceByteLength } from '../memory/estimateGeometryBytes'
 import type { IndexedDbFontCacheStats } from '../memory/types'
-import { DB_STORES, DbFontCacheSchema, dbSchema } from './schema'
+import { DB_STORES, DbFontCacheSchema, dbSchema, FontCacheMeta } from './schema'
 
 /**
- * A simple font cache interface that provides map-like operations for font data
+ * A simple font cache interface that provides map-like operations for font data.
+ *
+ * Font binaries live in the `fonts` store. A parallel `fontMeta` store holds
+ * only names, aliases, type, encoding, and byte length so catalog / alias /
+ * stats paths never load every cached font into the JS heap.
+ *
+ * Schema upgrades only create `fontMeta`. Existing rows are backfilled after
+ * open, one font at a time with an event-loop yield between each, so a large
+ * cache does not freeze the tab during versionchange.
  */
 export class FontCacheManager {
   private static readonly DATABASE_NAME = 'mlightcad'
@@ -16,6 +24,8 @@ export class FontCacheManager {
   private static _instance: FontCacheManager | undefined
   private db: IDBPDatabase<DbFontCacheSchema> | undefined
   private isClosing: boolean = false
+  /** Shared in-flight meta backfill / heal. */
+  private metaBackfillPromise: Promise<void> | undefined
 
   private constructor() {
     // Close IndexedDB on page leave. Prefer pagehide over unload — Chrome
@@ -40,13 +50,22 @@ export class FontCacheManager {
   }
 
   /**
-   * Sets a font in the cache
+   * Sets a font in the cache (binary + metadata in one transaction).
    * @param fileName The font file name (key)
    * @param fontData The font data to store
    */
   public async set(fileName: string, fontData: FontData): Promise<void> {
     const db = await this.getDatabase()
-    await db.put(DB_STORES.fonts, { ...fontData, name: fileName })
+    const record = { ...fontData, name: fileName }
+    const tx = db.transaction(
+      [DB_STORES.fonts, DB_STORES.fontMeta],
+      'readwrite'
+    )
+    await Promise.all([
+      tx.objectStore(DB_STORES.fonts).put(record),
+      tx.objectStore(DB_STORES.fontMeta).put(this.toMeta(record)),
+      tx.done
+    ])
   }
 
   /**
@@ -60,8 +79,17 @@ export class FontCacheManager {
   }
 
   /**
+   * Gets metadata for a single cached font without loading its binary.
+   */
+  public async getMeta(fileName: string): Promise<FontCacheMeta | undefined> {
+    const db = await this.getDatabase()
+    return await db.get(DB_STORES.fontMeta, fileName)
+  }
+
+  /**
    * Finds a font in the cache by primary name or alias.
    * Font names may include or omit a file extension (e.g. `romans` or `romans.shx`).
+   * Alias lookups scan metadata only; the binary is loaded for the match.
    * @param fontName The font name or alias to look up
    * @returns The font data if found, undefined otherwise
    */
@@ -72,25 +100,38 @@ export class FontCacheManager {
       return direct
     }
 
-    const all = await this.getAll()
-    return all.find(
+    const allMeta = await this.getAllMeta()
+    const match = allMeta.find(
       font =>
         font.name === normalized ||
         font.alias?.some(alias => alias.toLowerCase() === normalized)
     )
+    if (!match) {
+      return undefined
+    }
+    return this.get(match.name)
   }
 
   /**
-   * Deletes a font from the cache
+   * Deletes a font from the cache (binary + metadata).
    * @param fileName The font file name (key)
    */
   public async delete(fileName: string): Promise<void> {
     const db = await this.getDatabase()
-    await db.delete(DB_STORES.fonts, fileName)
+    const tx = db.transaction(
+      [DB_STORES.fonts, DB_STORES.fontMeta],
+      'readwrite'
+    )
+    await Promise.all([
+      tx.objectStore(DB_STORES.fonts).delete(fileName),
+      tx.objectStore(DB_STORES.fontMeta).delete(fileName),
+      tx.done
+    ])
   }
 
   /**
-   * Gets all fonts from the cache
+   * Gets all fonts from the cache (includes binary payloads).
+   * Prefer {@link getAllMeta} when only names / aliases / sizes are needed.
    * @returns An array of all font data in the cache
    */
   public async getAll(): Promise<FontData[]> {
@@ -99,18 +140,72 @@ export class FontCacheManager {
   }
 
   /**
-   * Estimates IndexedDB font-blob storage size.
-   *
-   * @remarks
-   * This loads all cached font payloads into the JS heap temporarily via
-   * {@link getAll}, then measures each `data` ArrayBuffer.
+   * Gets metadata for every cached font without loading binary payloads.
+   * Waits for any in-flight meta backfill so alias / catalog views are complete.
+   */
+  public async getAllMeta(): Promise<FontCacheMeta[]> {
+    const db = await this.getDatabase()
+    await this.ensureMetaBackfill(db)
+    return await db.getAll(DB_STORES.fontMeta)
+  }
+
+  /**
+   * Updates alias list for a cached font. Reads metadata first so unchanged
+   * aliases never touch the binary store.
+   * @returns True when aliases were written, false when unchanged or missing
+   */
+  public async updateAliases(
+    fileName: string,
+    alias: readonly string[]
+  ): Promise<boolean> {
+    const db = await this.getDatabase()
+    const meta = await db.get(DB_STORES.fontMeta, fileName)
+    const previous = meta?.alias ?? []
+    const nextAlias = [...alias]
+    if (
+      meta &&
+      nextAlias.length === previous.length &&
+      nextAlias.every(name => previous.includes(name))
+    ) {
+      return false
+    }
+
+    const fontData = await db.get(DB_STORES.fonts, fileName)
+    if (!fontData) {
+      if (meta) {
+        await db.delete(DB_STORES.fontMeta, fileName)
+      }
+      return false
+    }
+
+    // Missing meta (interrupted upgrade / partial write): keep aliases already
+    // stored on the binary and heal fontMeta in the same write.
+    const effectiveAlias = meta
+      ? nextAlias
+      : [...new Set([...(fontData.alias ?? []), ...nextAlias])]
+
+    const updated: FontData = { ...fontData, alias: effectiveAlias }
+    const tx = db.transaction(
+      [DB_STORES.fonts, DB_STORES.fontMeta],
+      'readwrite'
+    )
+    await Promise.all([
+      tx.objectStore(DB_STORES.fonts).put(updated),
+      tx.objectStore(DB_STORES.fontMeta).put(this.toMeta(updated)),
+      tx.done
+    ])
+    return true
+  }
+
+  /**
+   * Estimates IndexedDB font-blob storage size from metadata only.
    */
   public async getStorageStats(): Promise<IndexedDbFontCacheStats> {
-    const all = await this.getAll()
+    const all = await this.getAllMeta()
     const fonts = all.map(font => ({
       name: font.name,
       type: font.type,
-      bytes: getSourceByteLength(font.data)
+      bytes: font.byteLength
     }))
     const totalBytes = fonts.reduce((sum, font) => sum + font.bytes, 0)
     return {
@@ -121,20 +216,28 @@ export class FontCacheManager {
   }
 
   /**
-   * Clears all fonts from the cache
+   * Clears all fonts from the cache (binary + metadata).
    */
   public async clear(): Promise<void> {
     const db = await this.getDatabase()
-    await db.clear(DB_STORES.fonts)
+    const tx = db.transaction(
+      [DB_STORES.fonts, DB_STORES.fontMeta],
+      'readwrite'
+    )
+    await Promise.all([
+      tx.objectStore(DB_STORES.fonts).clear(),
+      tx.objectStore(DB_STORES.fontMeta).clear(),
+      tx.done
+    ])
   }
 
   /**
-   * Checks if a font exists in the cache
+   * Checks if a font exists in the cache without loading its binary.
    * @param fileName The font file name (key)
    */
   public async has(fileName: string): Promise<boolean> {
-    const font = await this.get(fileName)
-    return font !== undefined
+    const db = await this.getDatabase()
+    return (await db.getKey(DB_STORES.fonts, fileName)) !== undefined
   }
 
   /**
@@ -150,6 +253,7 @@ export class FontCacheManager {
         this.db.close()
         this.db = undefined
       }
+      this.metaBackfillPromise = undefined
     } finally {
       this.isClosing = false
     }
@@ -197,10 +301,9 @@ export class FontCacheManager {
   }
 
   /**
-   * Applies all schema versions that are greater than the old version and less than or equal to the new version
-   * @param db The database instance
-   * @param oldVersion The old version of the database
-   * @param newVersion The new version of the database
+   * Applies schema versions greater than oldVersion. Data migration for
+   * fontMeta is intentionally deferred to {@link ensureMetaBackfill} so the
+   * versionchange transaction stays cheap.
    */
   private handleUpgrade(
     db: IDBPDatabase<DbFontCacheSchema>,
@@ -220,8 +323,6 @@ export class FontCacheManager {
 
   /**
    * Applies a single schema version's changes to the database
-   * @param db The database instance
-   * @param schema The schema version to apply
    */
   private applySchemaVersion(
     db: IDBPDatabase<DbFontCacheSchema>,
@@ -231,6 +332,81 @@ export class FontCacheManager {
       if (!db.objectStoreNames.contains(store.name)) {
         db.createObjectStore(store.name, { keyPath: store.keyPath })
       }
+    }
+  }
+
+  /**
+   * Ensures fontMeta matches fonts. Concurrent callers share one run.
+   */
+  private ensureMetaBackfill(
+    db: IDBPDatabase<DbFontCacheSchema>
+  ): Promise<void> {
+    if (!this.metaBackfillPromise) {
+      const run = this.healMetaStore(db).finally(() => {
+        if (this.metaBackfillPromise === run) {
+          this.metaBackfillPromise = undefined
+        }
+      })
+      this.metaBackfillPromise = run
+    }
+    return this.metaBackfillPromise
+  }
+
+  /**
+   * Heals drift between fonts and fontMeta (v2→v3 upgrade, partial write).
+   *
+   * Missing meta rows are filled one font at a time. Each binary is released
+   * before the next read, and the event loop is yielded so the tab can paint.
+   */
+  private async healMetaStore(
+    db: IDBPDatabase<DbFontCacheSchema>
+  ): Promise<void> {
+    const [fontKeys, metaKeys] = await Promise.all([
+      db.getAllKeys(DB_STORES.fonts),
+      db.getAllKeys(DB_STORES.fontMeta)
+    ])
+    const fontKeySet = new Set(fontKeys.map(String))
+    const metaKeySet = new Set(metaKeys.map(String))
+
+    const missingMeta = [...fontKeySet].filter(key => !metaKeySet.has(key))
+    const orphanMeta = [...metaKeySet].filter(key => !fontKeySet.has(key))
+    if (missingMeta.length === 0 && orphanMeta.length === 0) {
+      return
+    }
+
+    // Orphan meta rows are tiny — clear them in one shot.
+    if (orphanMeta.length > 0) {
+      const tx = db.transaction(DB_STORES.fontMeta, 'readwrite')
+      await Promise.all([
+        ...orphanMeta.map(key => tx.store.delete(key)),
+        tx.done
+      ])
+    }
+
+    for (const key of missingMeta) {
+      if (this.isClosing || this.db !== db) {
+        return
+      }
+      const font = await db.get(DB_STORES.fonts, key)
+      if (font) {
+        await db.put(DB_STORES.fontMeta, this.toMeta(font))
+      }
+      // Let the renderer paint / handle input between large binary reads.
+      await FontCacheManager.yieldToEventLoop()
+    }
+  }
+
+  private static yieldToEventLoop(): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, 0))
+  }
+
+  private toMeta(fontData: FontData): FontCacheMeta {
+    return {
+      name: fontData.name,
+      alias: fontData.alias ?? [],
+      type: fontData.type,
+      encoding: fontData.encoding,
+      byteLength: getSourceByteLength(fontData.data)
     }
   }
 }
