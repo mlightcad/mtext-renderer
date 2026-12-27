@@ -24,6 +24,8 @@ export class MainThreadRenderer implements MTextBaseRenderer {
   private fontManager: FontManager
   private defaultStyleManager: StyleManager
   private isInitialized: boolean
+  /** Initialization in progress, shared by all draws that start meanwhile. */
+  private initializing?: Promise<void>
 
   constructor() {
     this.fontManager = FontManager.instance
@@ -173,19 +175,29 @@ export class MainThreadRenderer implements MTextBaseRenderer {
   }
 
   private async ensureInitialized() {
-    if (!this.isInitialized) {
-      // Ensure fonts.json is ready before the first on-demand style request.
-      try {
-        await this.fontManager.getAvailableFonts()
-      } catch {
-        // Per-face loads still report NotFound/FailedToLoad.
-      }
-      // Non-lazy mode still needs default/symbol fonts before the first draw.
-      // Lazy mode schedules them on demand via requestFont / glyph fallbacks.
-      if (!this.fontManager.lazyFontLoading) {
-        await this.loadFonts(this.fontManager.getFontsToLoad())
-      }
-      this.isInitialized = true
+    if (this.isInitialized) {
+      return
     }
+    // Draws started together (e.g. the shapes of a linetype) must share one run:
+    // getAvailableFonts() reads every cached font from IndexedDB.
+    this.initializing ??= this.initialize().finally(() => {
+      this.initializing = undefined
+    })
+    await this.initializing
+  }
+
+  private async initialize() {
+    // Ensure fonts.json is ready before the first on-demand style request.
+    try {
+      await this.fontManager.getAvailableFonts()
+    } catch {
+      // Per-face loads still report NotFound/FailedToLoad.
+    }
+    // Non-lazy mode still needs default/symbol fonts before the first draw.
+    // Lazy mode schedules them on demand via requestFont / glyph fallbacks.
+    if (!this.fontManager.lazyFontLoading) {
+      await this.loadFonts(this.fontManager.getFontsToLoad())
+    }
+    this.isInitialized = true
   }
 }
