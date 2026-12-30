@@ -42,9 +42,20 @@ export enum MTextFlowDirection {
 /**
  * Anchor position used to align rendered MText relative to its insertion point.
  *
- * Values 1-9 mirror DXF MText attachment points (group code 71). Values
- * 10-12 are extensions used for AutoCAD TEXT/ATTRIB entities whose vertical
- * alignment is the typographic baseline (DXF group 73 = 0). The baseline
+ * Values 1-9 mirror DXF MText attachment points (group code 71), the only
+ * values DXF MTEXT stores. Values 10-24 mirror the remaining members of
+ * ObjectARX `AcDbMText::AttachmentPoint`; the SDK header marks them
+ * "reserved for future use", but their numbering matches the legacy
+ * TEXT/ATTRIB justification codes (DXF groups 72/73):
+ *
+ * - 10-12: baseline x left/center/right (72 = 0/1/2, 73 = 0)
+ * - 13-16: `Aligned` (72 = 3) x baseline/bottom/middle/top
+ * - 17-20: `Fit` (72 = 5) x baseline/bottom/middle/top
+ * - 21-24: `Middle` (72 = 4) x baseline/bottom/middle/top
+ *
+ * `BaselineMid` (21) is DXF 72 = 4 (Middle) with 73 = 0. Unlike
+ * `MiddleCenter` (5), which centres on the cap-height box, TEXT Middle
+ * centres on the midpoint of all text including descenders. The baseline
  * sits slightly above the bbox bottom by the descender height; using
  * `Bottom*` for these cases offsets the text by the descender (~10% of cap
  * height for SHX fonts).
@@ -73,7 +84,35 @@ export enum MTextAttachmentPoint {
   /** Baseline-center point. */
   BaselineCenter = 11,
   /** Baseline-right point. */
-  BaselineRight = 12
+  BaselineRight = 12,
+  /** Baseline-aligned point (ObjectARX `kBaseAlign`). */
+  BaselineAlign = 13,
+  /** Bottom-aligned point (ObjectARX `kBottomAlign`). */
+  BottomAlign = 14,
+  /** Middle-aligned point (ObjectARX `kMiddleAlign`). */
+  MiddleAlign = 15,
+  /** Top-aligned point (ObjectARX `kTopAlign`). */
+  TopAlign = 16,
+  /** Baseline-fit point (ObjectARX `kBaseFit`). */
+  BaselineFit = 17,
+  /** Bottom-fit point (ObjectARX `kBottomFit`). */
+  BottomFit = 18,
+  /** Middle-fit point (ObjectARX `kMiddleFit`). */
+  MiddleFit = 19,
+  /** Top-fit point (ObjectARX `kTopFit`). */
+  TopFit = 20,
+  /**
+   * Baseline-middle point (ObjectARX `kBaseMid`): DXF TEXT/ATTRIB with
+   * horizontal mode Middle (group 72 = 4) and vertical mode Baseline
+   * (group 73 = 0), with a valid second alignment point (group 11).
+   */
+  BaselineMid = 21,
+  /** Bottom-middle point (ObjectARX `kBottomMid`). */
+  BottomMid = 22,
+  /** Middle-middle point (ObjectARX `kMiddleMid`). */
+  MiddleMid = 23,
+  /** Top-middle point (ObjectARX `kTopMid`). */
+  TopMid = 24
 }
 
 /**

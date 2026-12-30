@@ -822,8 +822,24 @@ export class MText extends THREE.Object3D {
       isLeftColumnAttachment &&
       !inkExtendsLeftOfPen &&
       (!Number.isFinite(rawWrapWidth) || rawWrapWidth <= 0)
-    const metricsForAnchor =
-      pinLeftToPenOrigin && anchorMetrics.minX > 0
+    // ObjectARX `kBaseMid` (21) is DXF TEXT/ATTRIB halign=MIDDLE
+    // (group 72 = 4): the alignment point pins to the centre of the visible
+    // ink, not of the logical advance box. With an unbounded (`Infinity`)
+    // column the generic frame is `[0, advance]`, so unequal left/right side
+    // bearings leave the strokes shifted sideways. Use the ink X bounds only
+    // for this explicit, unbounded BaselineMid case: vertical metrics,
+    // ordinary MiddleCenter MTEXT, normal Center/Fit text and the
+    // missing-alignment-point fallback keep the existing frame.
+    const useInkXForMiddleText =
+      attachment === MTextAttachmentPoint.BaselineMid &&
+      !Number.isFinite(rawWrapWidth) &&
+      !bbox.isEmpty() &&
+      Number.isFinite(bbox.min.x) &&
+      Number.isFinite(bbox.max.x) &&
+      bbox.max.x > bbox.min.x
+    const metricsForAnchor = useInkXForMiddleText
+      ? { ...anchorMetrics, minX: bbox.min.x, maxX: bbox.max.x }
+      : pinLeftToPenOrigin && anchorMetrics.minX > 0
         ? { ...anchorMetrics, minX: 0 }
         : anchorMetrics
 
@@ -1069,7 +1085,8 @@ export class MText extends THREE.Object3D {
           MTextAttachmentPoint.TopCenter,
           MTextAttachmentPoint.MiddleCenter,
           MTextAttachmentPoint.BottomCenter,
-          MTextAttachmentPoint.BaselineCenter
+          MTextAttachmentPoint.BaselineCenter,
+          MTextAttachmentPoint.BaselineMid
         ].includes(mtextData.attachmentPoint)
       ) {
         horizontalAlignment = MTextParagraphAlignment.CENTER
@@ -1099,7 +1116,8 @@ export class MText extends THREE.Object3D {
         [
           MTextAttachmentPoint.MiddleLeft,
           MTextAttachmentPoint.MiddleCenter,
-          MTextAttachmentPoint.MiddleRight
+          MTextAttachmentPoint.MiddleRight,
+          MTextAttachmentPoint.BaselineMid
         ].includes(mtextData.attachmentPoint)
       ) {
         verticalAlignment = MTextLineAlignment.MIDDLE
@@ -1359,7 +1377,11 @@ export class MText extends THREE.Object3D {
         anchorX = -metrics.minX
         anchorY = -centerY
         break
+      // ObjectARX kBaseMid: TEXT 72=4 anchors on the ink centre; the ink
+      // X bounds are substituted in `anchorLayout`, so the same centre
+      // formula applies here.
       case MTextAttachmentPoint.MiddleCenter:
+      case MTextAttachmentPoint.BaselineMid:
         anchorX = -centerX
         anchorY = -centerY
         break
