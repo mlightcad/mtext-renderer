@@ -822,8 +822,19 @@ export class MText extends THREE.Object3D {
       isLeftColumnAttachment &&
       !inkExtendsLeftOfPen &&
       (!Number.isFinite(rawWrapWidth) || rawWrapWidth <= 0)
-    const metricsForAnchor =
-      pinLeftToPenOrigin && anchorMetrics.minX > 0
+    const textJustification = this.usesAutoCadTextJustification(mtextData)
+    const justificationBox = textJustification
+      ? this.readTextJustificationBox(object)
+      : undefined
+    const metricsForAnchor = justificationBox
+      ? {
+          ...anchorMetrics,
+          minX: justificationBox.minX,
+          maxX: justificationBox.maxX,
+          minY: justificationBox.minY,
+          maxY: justificationBox.maxY
+        }
+      : pinLeftToPenOrigin && anchorMetrics.minX > 0
         ? { ...anchorMetrics, minX: 0 }
         : anchorMetrics
 
@@ -831,6 +842,13 @@ export class MText extends THREE.Object3D {
     // For SHAPE entities, the insertion anchor is always the entity's local (0, 0).
     if (options?.shxFontType === ShxFontType.SHAPES) {
       anchorPoint = { x: 0, y: 0 }
+    } else if (textJustification) {
+      anchorPoint = this.calculateTextAnchorPoint(
+        metricsForAnchor,
+        mtextData,
+        justificationBox,
+        layoutHeight
+      )
     } else {
       anchorPoint = this.calculateAnchorPoint(
         metricsForAnchor,
@@ -1053,7 +1071,14 @@ export class MText extends THREE.Object3D {
     // (AcDbText/AcDbAttribute) stays safe: `processAlignment` falls back to
     // left when `maxLineWidth` is non-finite, avoiding `Infinity - size.x`.
     let horizontalAlignment = MTextParagraphAlignment.LEFT
-    if (mtextData.attachmentPoint) {
+    // TEXT justification is applied later against the pen-origin box.
+    // Mapping Center/Right attachments onto paragraph alignment would
+    // shift width-0 editor layouts first, then `calculateTextAnchorPoint`
+    // would shift them again.
+    if (
+      mtextData.attachmentPoint &&
+      !this.usesAutoCadTextJustification(mtextData)
+    ) {
       // Left column: TopLeft, MiddleLeft, BottomLeft, BaselineLeft
       if (
         [
@@ -1317,6 +1342,163 @@ export class MText extends THREE.Object3D {
   }
 
   /**
+   * Single-line TEXT/ATTRIB uses AutoCAD justification when the caller sets
+   * {@link MTextData.textJustification}. `kBaseMid` (21) is TEXT-only, so it
+   * takes that path even if the flag was omitted.
+   *
+   * Attachments 10-12 without the flag keep the existing MTEXT-style frame
+   * anchoring used by wrap-column tests and generic callers.
+   */
+  private usesAutoCadTextJustification(mtextData: MTextData): boolean {
+    return (
+      mtextData.textJustification === true ||
+      mtextData.attachmentPoint === MTextAttachmentPoint.BaselineMid
+    )
+  }
+
+  private readTextJustificationBox(
+    object: THREE.Object3D
+  ): { minX: number; minY: number; maxX: number; maxY: number } | undefined {
+    const own = object.userData?.textJustificationBox as
+      | { minX: number; minY: number; maxX: number; maxY: number }
+      | undefined
+    if (
+      own &&
+      Number.isFinite(own.minX) &&
+      Number.isFinite(own.maxX) &&
+      Number.isFinite(own.minY) &&
+      Number.isFinite(own.maxY) &&
+      own.maxX >= own.minX
+    ) {
+      return own
+    }
+    let found:
+      | { minX: number; minY: number; maxX: number; maxY: number }
+      | undefined
+    object.traverse(child => {
+      if (found) return
+      const box = child.userData?.textJustificationBox as
+        | { minX: number; minY: number; maxX: number; maxY: number }
+        | undefined
+      if (
+        box &&
+        Number.isFinite(box.minX) &&
+        Number.isFinite(box.maxX) &&
+        Number.isFinite(box.minY) &&
+        Number.isFinite(box.maxY) &&
+        box.maxX >= box.minX
+      ) {
+        found = box
+      }
+    })
+    return found
+  }
+
+  /**
+   * AutoCAD TEXT justification against the unslanted box.
+   *
+   * Horizontal: Left keeps the pen origin, Center/Middle/MC share the box
+   * midpoint, Right uses the box right edge. Vertical offsets are relative
+   * to the laid-out baseline so LEFT_TO_RIGHT and BOTTOM_TO_TOP agree:
+   * Baseline stays on the baseline, Bottom sits on the font descent,
+   * MC/ML/MR use half the text height, Top uses the text height, and
+   * Middle (`BaselineMid`) uses the box midpoint including descenders.
+   */
+  private calculateTextAnchorPoint(
+    metrics: AnchorMetrics,
+    mtextData: MTextData,
+    justificationBox:
+      | { minX: number; minY: number; maxX: number; maxY: number }
+      | undefined,
+    layoutHeight: number
+  ): Point2d {
+    const attachment = mtextData.attachmentPoint
+    const height =
+      mtextData.height || this._style?.fixedTextHeight || layoutHeight || 0
+    const fontName = this._style?.font
+      ? (this._fontManager.findAndReplaceFont?.(this._style.font, {
+          hasBigFont: !!this._style.bigFont?.trim()
+        }) ?? this._style.font)
+      : ''
+    const readMetrics = this._fontManager as FontManager & {
+      getFontVerticalMetrics?: (
+        name: string,
+        size: number
+      ) => { ascent: number; descent: number }
+    }
+    const descent = Math.abs(
+      readMetrics.getFontVerticalMetrics?.(fontName, height)?.descent ?? 0
+    )
+    const box = justificationBox ?? {
+      minX: metrics.minX,
+      maxX: metrics.maxX,
+      minY: metrics.minY,
+      maxY: metrics.maxY
+    }
+    const centerX = (box.minX + box.maxX) / 2
+    const centerY = (box.minY + box.maxY) / 2
+    let anchorX = 0
+    let anchorY = 0
+
+    switch (attachment) {
+      case MTextAttachmentPoint.TopCenter:
+      case MTextAttachmentPoint.MiddleCenter:
+      case MTextAttachmentPoint.BottomCenter:
+      case MTextAttachmentPoint.BaselineCenter:
+      case MTextAttachmentPoint.BaselineMid:
+        anchorX = -centerX
+        break
+      case MTextAttachmentPoint.TopRight:
+      case MTextAttachmentPoint.MiddleRight:
+      case MTextAttachmentPoint.BottomRight:
+      case MTextAttachmentPoint.BaselineRight:
+        anchorX = -box.maxX
+        break
+      case MTextAttachmentPoint.TopLeft:
+      case MTextAttachmentPoint.MiddleLeft:
+      case MTextAttachmentPoint.BottomLeft:
+      case MTextAttachmentPoint.BaselineLeft:
+      default:
+        // Left TEXT keeps the first-character insertion (pen origin).
+        anchorX = 0
+        break
+    }
+
+    // Layout baseline is flow-dependent: BOTTOM_TO_TOP starts at y=0,
+    // LEFT_TO_RIGHT starts at y=-height. Top / MC / Bottom are defined
+    // relative to that baseline, matching AutoCAD TEXT.
+    const baselineY = metrics.baselineY
+    switch (attachment) {
+      case MTextAttachmentPoint.TopLeft:
+      case MTextAttachmentPoint.TopCenter:
+      case MTextAttachmentPoint.TopRight:
+        anchorY = -(baselineY + height)
+        break
+      case MTextAttachmentPoint.MiddleLeft:
+      case MTextAttachmentPoint.MiddleCenter:
+      case MTextAttachmentPoint.MiddleRight:
+        anchorY = -(baselineY + height / 2)
+        break
+      case MTextAttachmentPoint.BottomLeft:
+      case MTextAttachmentPoint.BottomCenter:
+      case MTextAttachmentPoint.BottomRight:
+        anchorY = -baselineY + descent
+        break
+      case MTextAttachmentPoint.BaselineMid:
+        anchorY = -centerY
+        break
+      case MTextAttachmentPoint.BaselineLeft:
+      case MTextAttachmentPoint.BaselineCenter:
+      case MTextAttachmentPoint.BaselineRight:
+      default:
+        anchorY = -baselineY
+        break
+    }
+
+    return { x: anchorX, y: anchorY }
+  }
+
+  /**
    * Computes the 2D translation that maps the logical frame described by `metrics`
    * so that the chosen AutoCAD-style attachment point coincides with the insertion
    * origin (before rotation/insertion-point transforms applied later in
@@ -1390,6 +1572,11 @@ export class MText extends THREE.Object3D {
       case MTextAttachmentPoint.BaselineRight:
         anchorX = -metrics.maxX
         anchorY = -metrics.baselineY
+        break
+      case MTextAttachmentPoint.BaselineMid:
+        // Fallback if a caller reaches this path without TEXT justification.
+        anchorX = -centerX
+        anchorY = -centerY
         break
     }
     return { x: anchorX, y: anchorY }
