@@ -54,7 +54,11 @@ export const EXAMPLE_TEXTS = {
   multiple: 'multiple',
   /** Marker: render SHX shape numbers 128–132 from `complex.shx` (see {@link createShapeTestData}). */
   shapes: 'shapes',
-  /** Marker: 3×4 attachment-point grid with insertion crosshairs (see {@link createAttachmentPointTestData}). */
+  /**
+   * Marker: 3×4 MTEXT attachment-point grid plus TEXT justification samples
+   * (`textJustification`, `BaselineMid`) with insertion crosshairs
+   * (see {@link createAttachmentPointTestData}).
+   */
   attachmentGrid: 'attachmentGrid',
   /** Marker: large WCS sample with survey-scale insertion (see {@link LargeCoordinatesExample}). */
   largeCoordinates: 'largeCoordinates'

@@ -1151,7 +1151,7 @@ class MTextRendererExample {
         const renderTime = performance.now() - startTime
         const label =
           content === 'attachmentGrid'
-            ? 'attachment-point grid'
+            ? 'attachment-point grid + TEXT justification'
             : isComplexExample(content)
               ? 'complex + background fills'
               : isWindowsPathExample(content)

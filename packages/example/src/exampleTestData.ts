@@ -18,6 +18,11 @@ export type MTextTestCase = {
   mtextData: MTextData
   /** DXF-style text style applied during layout. */
   textStyle: TextStyle
+  /**
+   * When `false`, the attachment-grid overlay skips the insertion crosshair.
+   * Captions use this so only the sample being justified is marked.
+   */
+  showAnchor?: boolean
 }
 
 /**
@@ -65,14 +70,20 @@ function createStandardTextStyle(font: string, height: number): TextStyle {
 }
 
 /**
- * Creates twelve MText samples on a 3×4 grid exercising DXF attachment points 1–12.
+ * Creates the attachment demo: a 3×4 MTEXT grid for points 1–12, plus a TEXT
+ * justification row that shows `textJustification` and `BaselineMid` (21).
  *
  * @param textFont - Font name applied to every cell's {@link TextStyle}.
- * @returns One test case per attachment point, each with a red crosshair anchor at `mtextData.position`.
+ * @returns MTEXT attachment cells, then TEXT/MTEXT comparison samples. Anchored
+ *   samples get a red crosshair at `mtextData.position`.
  *
  * @remarks
- * Every entity shares the same insertion coordinates within a cell; only
- * {@link MTextData.attachmentPoint} varies so alignment behavior can be compared visually.
+ * The top grid keeps wrap-column MTEXT attachment. The lower rows use AutoCAD
+ * TEXT rules (`width: Infinity`, `drawingDirection: BOTTOM_TO_TOP`) so Center
+ * follows the ink box, trailing spaces stay in that box, Bottom sits on the
+ * font descent, MC stays on half the text height, and Middle (`kBaseMid`)
+ * centers on the box including descenders. An unbounded MTEXT MiddleCenter
+ * sample is included so the ink-box midpoint can be compared with TEXT MC.
  */
 export function createAttachmentPointTestData(textFont: string): MTextTestCase[] {
   const cellW = 330
@@ -173,7 +184,7 @@ export function createAttachmentPointTestData(textFont: string): MTextTestCase[]
     }
   ]
 
-  return cells.map(({ attachmentPoint, title, subtitle, col, row }) => {
+  const mtextGrid = cells.map(({ attachmentPoint, title, subtitle, col, row }) => {
     const cx = originX + col * cellW + cellW / 2
     const cy = originY - row * cellH - cellH / 2
     const text = `{\\C1;${title}}\\P{\\C3;${subtitle}}\\P{\\C2;+ anchor}\\P{\\C7;sample}`
@@ -189,6 +200,110 @@ export function createAttachmentPointTestData(textFont: string): MTextTestCase[]
       textStyle: createStandardTextStyle(textFont, 10)
     }
   })
+
+  return [...mtextGrid, ...createTextJustificationTestData(textFont, originX)]
+}
+
+/**
+ * TEXT / unbounded-MTEXT comparison samples placed under the attachment grid.
+ *
+ * @param textFont - Font name applied to every sample.
+ * @param originX - Left edge shared with the MTEXT attachment grid.
+ */
+function createTextJustificationTestData(
+  textFont: string,
+  originX: number
+): MTextTestCase[] {
+  const sampleHeight = 36
+  const captionHeight = 10
+  const colW = 205
+  const headerY = -148
+  const row1Y = -236
+  const row2Y = -358
+  const captionOffsetY = sampleHeight + 18
+  const sampleStyle = createStandardTextStyle(textFont, sampleHeight)
+  const captionStyle = createStandardTextStyle(textFont, captionHeight)
+
+  const caption = (
+    text: string,
+    x: number,
+    y: number,
+    width = colW - 10
+  ): MTextTestCase => ({
+    mtextData: {
+      text: `{\\C3;${text}}`,
+      height: captionHeight,
+      width,
+      position: new THREE.Vector3(x, y, 0),
+      attachmentPoint: MTextAttachmentPoint.TopLeft
+    },
+    textStyle: captionStyle,
+    showAnchor: false
+  })
+
+  const textSample = (
+    text: string,
+    x: number,
+    y: number,
+    attachmentPoint: MTextAttachmentPoint
+  ): MTextTestCase => ({
+    mtextData: {
+      text,
+      height: sampleHeight,
+      width: Infinity,
+      position: new THREE.Vector3(x, y, 0),
+      attachmentPoint,
+      drawingDirection: MTextFlowDirection.BOTTOM_TO_TOP,
+      textJustification: true
+    },
+    textStyle: sampleStyle
+  })
+
+  const colX = (col: number) => originX + col * colW + 20
+
+  return [
+    caption(
+      'TEXT justification: ink Center/Right, trailing spaces, Bottom descent, MC vs Middle',
+      originX,
+      headerY,
+      colW * 5
+    ),
+    caption('TEXT Center', colX(0), row1Y + captionOffsetY),
+    caption('TEXT Center + spaces', colX(1), row1Y + captionOffsetY),
+    caption('TEXT Right', colX(2), row1Y + captionOffsetY),
+    caption('TEXT Left', colX(3), row1Y + captionOffsetY),
+    caption('MTEXT MC', colX(4), row1Y + captionOffsetY),
+    textSample('AV', colX(0) + 78, row1Y, MTextAttachmentPoint.BaselineCenter),
+    textSample(
+      'AV   ',
+      colX(1) + 78,
+      row1Y,
+      MTextAttachmentPoint.BaselineCenter
+    ),
+    textSample('AV', colX(2) + 78, row1Y, MTextAttachmentPoint.BaselineRight),
+    textSample('Aygj', colX(3) + 36, row1Y, MTextAttachmentPoint.BaselineLeft),
+    {
+      mtextData: {
+        text: 'Aygj',
+        height: sampleHeight,
+        width: Infinity,
+        position: new THREE.Vector3(colX(4) + 78, row1Y, 0),
+        attachmentPoint: MTextAttachmentPoint.MiddleCenter,
+        drawingDirection: MTextFlowDirection.BOTTOM_TO_TOP
+      },
+      textStyle: sampleStyle
+    },
+    caption('TEXT Baseline', colX(0), row2Y + captionOffsetY),
+    caption('TEXT Bottom', colX(1), row2Y + captionOffsetY),
+    caption('TEXT MC half height', colX(2), row2Y + captionOffsetY),
+    caption('TEXT Middle kBaseMid', colX(3), row2Y + captionOffsetY),
+    caption('TEXT Top', colX(4), row2Y + captionOffsetY),
+    textSample('Aygj', colX(0) + 36, row2Y, MTextAttachmentPoint.BaselineLeft),
+    textSample('Aygj', colX(1) + 36, row2Y, MTextAttachmentPoint.BottomLeft),
+    textSample('Aygj', colX(2) + 78, row2Y, MTextAttachmentPoint.MiddleCenter),
+    textSample('Aygj', colX(3) + 78, row2Y, MTextAttachmentPoint.BaselineMid),
+    textSample('Aygj', colX(4) + 36, row2Y, MTextAttachmentPoint.TopLeft)
+  ]
 }
 
 /** Bare title-block path (INSERT 58E / handle 176D). */

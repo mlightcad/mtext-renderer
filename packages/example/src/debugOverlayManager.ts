@@ -16,7 +16,11 @@ export type MTextDebugOverlayOptions = {
   /** Initial visibility of the green wireframe box added for each MText object. */
   showBoundingBox: boolean
   /** Source test cases; required for attachment-grid and large-coordinate crosshairs. */
-  multiData?: { mtextData: MTextData; textStyle: TextStyle }[]
+  multiData?: {
+    mtextData: MTextData
+    textStyle: TextStyle
+    showAnchor?: boolean
+  }[]
 }
 
 /**
@@ -165,8 +169,11 @@ export class DebugOverlayManager {
       (content === 'attachmentGrid' ||
         LargeCoordinatesExample.isExample(content))
     ) {
-      multiData.forEach((_, index) => {
-        const { mtextData } = multiData[index]
+      multiData.forEach((item, index) => {
+        if (item.showAnchor === false) {
+          return
+        }
+        const { mtextData } = item
         const arm = LargeCoordinatesExample.isExample(content)
           ? mtextData.height * 5
           : undefined
