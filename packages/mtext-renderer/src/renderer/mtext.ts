@@ -822,23 +822,18 @@ export class MText extends THREE.Object3D {
       isLeftColumnAttachment &&
       !inkExtendsLeftOfPen &&
       (!Number.isFinite(rawWrapWidth) || rawWrapWidth <= 0)
-    // ObjectARX `kBaseMid` (21) is DXF TEXT/ATTRIB halign=MIDDLE
-    // (group 72 = 4): the alignment point pins to the centre of the visible
-    // ink, not of the logical advance box. With an unbounded (`Infinity`)
-    // column the generic frame is `[0, advance]`, so unequal left/right side
-    // bearings leave the strokes shifted sideways. Use the ink X bounds only
-    // for this explicit, unbounded BaselineMid case: vertical metrics,
-    // ordinary MiddleCenter MTEXT, normal Center/Fit text and the
-    // missing-alignment-point fallback keep the existing frame.
-    const useInkXForMiddleText =
-      attachment === MTextAttachmentPoint.BaselineMid &&
-      !Number.isFinite(rawWrapWidth) &&
-      !bbox.isEmpty() &&
-      Number.isFinite(bbox.min.x) &&
-      Number.isFinite(bbox.max.x) &&
-      bbox.max.x > bbox.min.x
-    const metricsForAnchor = useInkXForMiddleText
-      ? { ...anchorMetrics, minX: bbox.min.x, maxX: bbox.max.x }
+    const textJustification = this.usesAutoCadTextJustification(mtextData)
+    const justificationBox = textJustification
+      ? this.readTextJustificationBox(object)
+      : undefined
+    const metricsForAnchor = justificationBox
+      ? {
+          ...anchorMetrics,
+          minX: justificationBox.minX,
+          maxX: justificationBox.maxX,
+          minY: justificationBox.minY,
+          maxY: justificationBox.maxY
+        }
       : pinLeftToPenOrigin && anchorMetrics.minX > 0
         ? { ...anchorMetrics, minX: 0 }
         : anchorMetrics
@@ -847,6 +842,12 @@ export class MText extends THREE.Object3D {
     // For SHAPE entities, the insertion anchor is always the entity's local (0, 0).
     if (options?.shxFontType === ShxFontType.SHAPES) {
       anchorPoint = { x: 0, y: 0 }
+    } else if (textJustification) {
+      anchorPoint = this.calculateTextAnchorPoint(
+        metricsForAnchor,
+        mtextData,
+        justificationBox
+      )
     } else {
       anchorPoint = this.calculateAnchorPoint(
         metricsForAnchor,
@@ -1335,6 +1336,152 @@ export class MText extends THREE.Object3D {
   }
 
   /**
+   * Single-line TEXT/ATTRIB uses AutoCAD justification when the caller sets
+   * {@link MTextData.textJustification}. `kBaseMid` (21) is TEXT-only, so it
+   * takes that path even if the flag was omitted.
+   *
+   * Attachments 10-12 without the flag keep the existing MTEXT-style frame
+   * anchoring used by wrap-column tests and generic callers.
+   */
+  private usesAutoCadTextJustification(mtextData: MTextData): boolean {
+    return (
+      mtextData.textJustification === true ||
+      mtextData.attachmentPoint === MTextAttachmentPoint.BaselineMid
+    )
+  }
+
+  private readTextJustificationBox(
+    object: THREE.Object3D
+  ): { minX: number; minY: number; maxX: number; maxY: number } | undefined {
+    const own = object.userData?.textJustificationBox as
+      | { minX: number; minY: number; maxX: number; maxY: number }
+      | undefined
+    if (
+      own &&
+      Number.isFinite(own.minX) &&
+      Number.isFinite(own.maxX) &&
+      own.maxX >= own.minX
+    ) {
+      return own
+    }
+    let found:
+      | { minX: number; minY: number; maxX: number; maxY: number }
+      | undefined
+    object.traverse(child => {
+      if (found) return
+      const box = child.userData?.textJustificationBox as
+        | { minX: number; minY: number; maxX: number; maxY: number }
+        | undefined
+      if (
+        box &&
+        Number.isFinite(box.minX) &&
+        Number.isFinite(box.maxX) &&
+        box.maxX >= box.minX
+      ) {
+        found = box
+      }
+    })
+    return found
+  }
+
+  /**
+   * AutoCAD TEXT justification against the unslanted box.
+   *
+   * Horizontal: Left keeps the pen origin, Center/Middle/MC share the box
+   * midpoint, Right uses the box right edge. Vertical: Baseline stays on
+   * the baseline, Bottom sits on the font descent, MC/ML/MR use half the
+   * text height, Top uses the text height, and Middle (`BaselineMid`) uses
+   * the box midpoint including descenders.
+   */
+  private calculateTextAnchorPoint(
+    metrics: AnchorMetrics,
+    mtextData: MTextData,
+    justificationBox:
+      | { minX: number; minY: number; maxX: number; maxY: number }
+      | undefined
+  ): Point2d {
+    const attachment = mtextData.attachmentPoint
+    const height = mtextData.height || 0
+    const fontName = this._style?.font
+      ? (this._fontManager.findAndReplaceFont?.(this._style.font, {
+          hasBigFont: !!this._style.bigFont?.trim()
+        }) ?? this._style.font)
+      : ''
+    const readMetrics = this._fontManager as FontManager & {
+      getFontVerticalMetrics?: (
+        name: string,
+        size: number
+      ) => { ascent: number; descent: number }
+    }
+    const descent = Math.abs(
+      readMetrics.getFontVerticalMetrics?.(fontName, height)?.descent ?? 0
+    )
+    const box = justificationBox ?? {
+      minX: metrics.minX,
+      maxX: metrics.maxX,
+      minY: metrics.minY,
+      maxY: metrics.maxY
+    }
+    const centerX = (box.minX + box.maxX) / 2
+    const centerY = (box.minY + box.maxY) / 2
+    let anchorX = 0
+    let anchorY = 0
+
+    switch (attachment) {
+      case MTextAttachmentPoint.TopCenter:
+      case MTextAttachmentPoint.MiddleCenter:
+      case MTextAttachmentPoint.BottomCenter:
+      case MTextAttachmentPoint.BaselineCenter:
+      case MTextAttachmentPoint.BaselineMid:
+        anchorX = -centerX
+        break
+      case MTextAttachmentPoint.TopRight:
+      case MTextAttachmentPoint.MiddleRight:
+      case MTextAttachmentPoint.BottomRight:
+      case MTextAttachmentPoint.BaselineRight:
+        anchorX = -box.maxX
+        break
+      case MTextAttachmentPoint.TopLeft:
+      case MTextAttachmentPoint.MiddleLeft:
+      case MTextAttachmentPoint.BottomLeft:
+      case MTextAttachmentPoint.BaselineLeft:
+      default:
+        // Left TEXT keeps the first-character insertion (pen origin).
+        anchorX = 0
+        break
+    }
+
+    switch (attachment) {
+      case MTextAttachmentPoint.TopLeft:
+      case MTextAttachmentPoint.TopCenter:
+      case MTextAttachmentPoint.TopRight:
+        anchorY = -height
+        break
+      case MTextAttachmentPoint.MiddleLeft:
+      case MTextAttachmentPoint.MiddleCenter:
+      case MTextAttachmentPoint.MiddleRight:
+        anchorY = -height / 2
+        break
+      case MTextAttachmentPoint.BottomLeft:
+      case MTextAttachmentPoint.BottomCenter:
+      case MTextAttachmentPoint.BottomRight:
+        anchorY = descent
+        break
+      case MTextAttachmentPoint.BaselineMid:
+        anchorY = -centerY
+        break
+      case MTextAttachmentPoint.BaselineLeft:
+      case MTextAttachmentPoint.BaselineCenter:
+      case MTextAttachmentPoint.BaselineRight:
+      default:
+        anchorY = -metrics.baselineY
+        break
+    }
+
+    return { x: anchorX, y: anchorY }
+  }
+
+  /**
    * Computes the 2D translation that maps the logical frame described by `metrics`
    * so that the chosen AutoCAD-style attachment point coincides with the insertion
    * origin (before rotation/insertion-point transforms applied later in
@@ -1381,7 +1528,6 @@ export class MText extends THREE.Object3D {
       // X bounds are substituted in `anchorLayout`, so the same centre
       // formula applies here.
       case MTextAttachmentPoint.MiddleCenter:
-      case MTextAttachmentPoint.BaselineMid:
         anchorX = -centerX
         anchorY = -centerY
         break
@@ -1412,6 +1558,11 @@ export class MText extends THREE.Object3D {
       case MTextAttachmentPoint.BaselineRight:
         anchorX = -metrics.maxX
         anchorY = -metrics.baselineY
+        break
+      case MTextAttachmentPoint.BaselineMid:
+        // Fallback if a caller reaches this path without TEXT justification.
+        anchorX = -centerX
+        anchorY = -centerY
         break
     }
     return { x: anchorX, y: anchorY }

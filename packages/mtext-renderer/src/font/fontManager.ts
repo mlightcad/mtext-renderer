@@ -1299,6 +1299,43 @@ export class FontManager {
   }
 
   /**
+   * Cap height and descent of `fontName` at `size`, in drawing units.
+   * Used by AutoCAD TEXT Bottom / Top / MC justification.
+   */
+  getFontVerticalMetrics(
+    fontName: string,
+    size: number
+  ): { ascent: number; descent: number } {
+    const font = this.getFontByName(fontName, false)
+    if (!font || !(size > 0)) {
+      return { ascent: size > 0 ? size : 0, descent: 0 }
+    }
+    if (font instanceof ShxFont) {
+      const metrics = font.getFontMetrics(size)
+      return {
+        ascent: metrics.capHeight,
+        descent: metrics.descenderHeight
+      }
+    }
+    const data = font.data as {
+      ascender?: number
+      descender?: number
+      resolution?: number
+      scaleFactor?: number
+    }
+    const resolution =
+      data.resolution && data.resolution > 0 ? data.resolution : 1
+    const scale = (size / resolution) * (font.getScaleFactor() || 1)
+    const ascent =
+      typeof data.ascender === 'number' && data.ascender > 0
+        ? data.ascender * scale
+        : size
+    const descent =
+      typeof data.descender === 'number' ? Math.abs(data.descender) * scale : 0
+    return { ascent, descent }
+  }
+
+  /**
    * Gets type of the specific font
    * @param fontName - The name of the font
    * @returns The type of the font. If the specified font can't be found, `undefined` is returned

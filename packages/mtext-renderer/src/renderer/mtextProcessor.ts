@@ -309,6 +309,17 @@ export class MTextProcessor {
   private _hOffset: number
   /** Maximum logical pen advance seen across all processed visual lines. */
   private _maxLineAdvance: number
+  /**
+   * Unslanted AutoCAD TEXT justification box: drawn glyphs, blank-character
+   * cells, and underline/overline/strike lines.
+   */
+  private _justificationBox: {
+    minX: number
+    minY: number
+    maxX: number
+    maxY: number
+    empty: boolean
+  }
   /** Vertical baseline position of the current visual line. */
   private _vOffset: number
   /** Number of visual lines processed so far (1-based while rendering). */
@@ -397,6 +408,13 @@ export class MTextProcessor {
     this._totalHeight = 0
     this._hOffset = 0
     this._maxLineAdvance = 0
+    this._justificationBox = {
+      minX: Infinity,
+      minY: Infinity,
+      maxX: -Infinity,
+      maxY: -Infinity,
+      empty: true
+    }
     this._vOffset = 0
     this._lineCount = 1
     this._currentLineObjects = []
@@ -1450,6 +1468,7 @@ export class MTextProcessor {
       shape.geometryScale
     )
     const canonical = this.getGlyphGeometry(shape)
+    this.expandJustificationFromGlyph(shape, canonical, charX, charY)
     this.appendCharGeometry(
       shape,
       label,
@@ -1606,6 +1625,55 @@ export class MTextProcessor {
       })
       this._lastCharBoxTarget = 'line'
     }
+  }
+
+  private expandJustificationBox(
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number
+  ) {
+    if (
+      !Number.isFinite(minX) ||
+      !Number.isFinite(minY) ||
+      !Number.isFinite(maxX) ||
+      !Number.isFinite(maxY)
+    ) {
+      return
+    }
+    const box = this._justificationBox
+    box.minX = Math.min(box.minX, minX, maxX)
+    box.minY = Math.min(box.minY, minY, maxY)
+    box.maxX = Math.max(box.maxX, minX, maxX)
+    box.maxY = Math.max(box.maxY, minY, maxY)
+    box.empty = false
+  }
+
+  /**
+   * Adds one glyph's unslanted ink to the TEXT justification box. Oblique
+   * shear is a display transform; AutoCAD justifies the unslanted box.
+   */
+  private expandJustificationFromGlyph(
+    shape: BaseTextShape,
+    canonical: THREE.BufferGeometry,
+    charX: number,
+    charY: number
+  ) {
+    if (!canonical.boundingBox) {
+      canonical.computeBoundingBox()
+    }
+    const bounds = canonical.boundingBox
+    if (!bounds || bounds.isEmpty()) {
+      return
+    }
+    const sx = this.currentWidthFactor * (shape.geometryScale || 1)
+    const sy = shape.geometryScale || 1
+    this.expandJustificationBox(
+      charX + bounds.min.x * sx,
+      charY + bounds.min.y * sy,
+      charX + bounds.max.x * sx,
+      charY + bounds.max.y * sy
+    )
   }
 
   /**
@@ -1778,6 +1846,14 @@ export class MTextProcessor {
           : undefined
     }))
     group.userData.logicalAdvanceWidth = this._maxLineAdvance
+    if (!this._justificationBox.empty) {
+      group.userData.textJustificationBox = {
+        minX: this._justificationBox.minX,
+        minY: this._justificationBox.minY,
+        maxX: this._justificationBox.maxX,
+        maxY: this._justificationBox.maxY
+      }
+    }
 
     if (profile) {
       TextRenderProfiler.addProcessTextResidual(
@@ -2337,6 +2413,12 @@ export class MTextProcessor {
       this.flowDirection == MTextFlowDirection.BOTTOM_TO_TOP
         ? this._vOffset
         : this._vOffset - this.currentLayoutFontSize
+    this.expandJustificationBox(
+      charX,
+      charY,
+      charX + this.currentBlankAdvance,
+      charY + this.currentLayoutFontSize
+    )
     this.pushCharDecorations(
       lineGeometries,
       charX,
@@ -2512,6 +2594,7 @@ export class MTextProcessor {
       shape.geometryScale
     )
     const canonical = this.getGlyphGeometry(shape)
+    this.expandJustificationFromGlyph(shape, canonical, charX, charY)
     this.appendCharGeometry(
       shape,
       char,
@@ -2562,6 +2645,12 @@ export class MTextProcessor {
     const lineZ = 0.001
     if (this._currentContext.underline) {
       const underlineY = charY - lineOffset
+      this.expandJustificationBox(
+        charX,
+        underlineY,
+        charX + charWidth,
+        underlineY
+      )
       this.pushDecorationLine(lineGeometries, [
         charX,
         underlineY,
@@ -2574,6 +2663,12 @@ export class MTextProcessor {
 
     if (this._currentContext.overline) {
       const overlineY = charY + charHeight + lineOffset
+      this.expandJustificationBox(
+        charX,
+        overlineY,
+        charX + charWidth,
+        overlineY
+      )
       this.pushDecorationLine(lineGeometries, [
         charX,
         overlineY,
@@ -2586,6 +2681,7 @@ export class MTextProcessor {
 
     if (this._currentContext.strikeThrough) {
       const strikeY = charY + charHeight / 2 - charHeight * 0.2
+      this.expandJustificationBox(charX, strikeY, charX + charWidth, strikeY)
       this.pushDecorationLine(lineGeometries, [
         charX,
         strikeY,

@@ -408,6 +408,10 @@ function cloneLayoutUserData(
   if (logicalBounds && typeof logicalBounds === 'object') {
     out.logicalBounds = { ...logicalBounds }
   }
+  const justificationBox = source.textJustificationBox as object | undefined
+  if (justificationBox && typeof justificationBox === 'object') {
+    out.textJustificationBox = { ...justificationBox }
+  }
   return out
 }
 

@@ -54,11 +54,11 @@ export enum MTextFlowDirection {
  * - 21-24: `Middle` (72 = 4) x baseline/bottom/middle/top
  *
  * `BaselineMid` (21) is DXF 72 = 4 (Middle) with 73 = 0. Unlike
- * `MiddleCenter` (5), which centres on the cap-height box, TEXT Middle
- * centres on the midpoint of all text including descenders. The baseline
- * sits slightly above the bbox bottom by the descender height; using
- * `Bottom*` for these cases offsets the text by the descender (~10% of cap
- * height for SHX fonts).
+ * `MiddleCenter` (5), which centres vertically on half the text height,
+ * TEXT Middle centres on the midpoint of the AutoCAD justification box,
+ * including descenders. The baseline sits slightly above the bbox bottom
+ * by the descender height; using `Bottom*` for these cases offsets the
+ * text by the descender (~10% of cap height for SHX fonts).
  */
 export enum MTextAttachmentPoint {
   /** Top-left corner. */
@@ -285,6 +285,12 @@ export interface MTextData {
   widthFactor?: number
   /** Whether to collect per-character bounding boxes for picking. Default is true */
   collectCharBoxes?: boolean
+  /**
+   * True for single-line TEXT/ATTRIB/ATTDEF. The renderer then justifies with
+   * AutoCAD TEXT rules against the unslanted justification box. MTEXT must
+   * leave this unset so attachment stays relative to the wrap column.
+   */
+  textJustification?: boolean
   /**
    * How TrueType/OTF (mesh) glyphs are drawn.
    * `mesh` triangulates filled outlines (default).
