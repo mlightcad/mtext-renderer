@@ -215,6 +215,67 @@ describe('AutoCAD TEXT justification box', () => {
     expect(box.min.y).toBeCloseTo(MOCK_DESCENT, 6)
   })
 
+  it('justifies Top / MC / Bottom TEXT against the baseline for LEFT_TO_RIGHT flow', () => {
+    const top = createMText({
+      drawingDirection: MTextFlowDirection.LEFT_TO_RIGHT,
+      textJustification: true,
+      attachmentPoint: MTextAttachmentPoint.TopLeft
+    })
+    top.syncDraw()
+    const topBox = createGeometryBox(top)
+    expect(topBox.max.y).toBeCloseTo(0, 6)
+    expect(topBox.min.y).toBeCloseTo(-TEXT_HEIGHT, 6)
+
+    const middle = createMText({
+      drawingDirection: MTextFlowDirection.LEFT_TO_RIGHT,
+      textJustification: true,
+      attachmentPoint: MTextAttachmentPoint.MiddleCenter
+    })
+    middle.syncDraw()
+    const middleBox = createGeometryBox(middle)
+    expect(middleBox.min.y).toBeCloseTo(-TEXT_HEIGHT / 2, 6)
+    expect(middleBox.max.y).toBeCloseTo(TEXT_HEIGHT / 2, 6)
+
+    const bottom = createMText({
+      drawingDirection: MTextFlowDirection.LEFT_TO_RIGHT,
+      textJustification: true,
+      attachmentPoint: MTextAttachmentPoint.BottomLeft
+    })
+    bottom.syncDraw()
+    const bottomBox = createGeometryBox(bottom)
+    expect(bottomBox.min.y).toBeCloseTo(MOCK_DESCENT, 6)
+  })
+
+  it('keeps TEXT justification when the wrap width is 0', () => {
+    const centered = createMText({
+      width: 0,
+      textJustification: true,
+      attachmentPoint: MTextAttachmentPoint.BaselineCenter
+    })
+    centered.syncDraw()
+    const centeredBox = createGeometryBox(centered)
+    expect((centeredBox.min.x + centeredBox.max.x) / 2).toBeCloseTo(0, 6)
+
+    const right = createMText({
+      width: 0,
+      textJustification: true,
+      attachmentPoint: MTextAttachmentPoint.BaselineRight
+    })
+    right.syncDraw()
+    const rightBox = createGeometryBox(right)
+    expect(rightBox.max.x).toBeCloseTo(0, 6)
+    expect(rightBox.min.x).toBeCloseTo(INK_LEFT - INK_RIGHT, 6)
+
+    const middle = createMText({
+      width: 0,
+      attachmentPoint: MTextAttachmentPoint.BaselineMid
+    })
+    middle.syncDraw()
+    const middleBox = createGeometryBox(middle)
+    expect((middleBox.min.x + middleBox.max.x) / 2).toBeCloseTo(0, 6)
+    expect((middleBox.min.y + middleBox.max.y) / 2).toBeCloseTo(0, 6)
+  })
+
   it('leaves ordinary unbounded MiddleCenter MTEXT on the advance frame', () => {
     const mtext = createMText()
     mtext.syncDraw()

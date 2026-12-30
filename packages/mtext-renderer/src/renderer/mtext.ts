@@ -846,7 +846,8 @@ export class MText extends THREE.Object3D {
       anchorPoint = this.calculateTextAnchorPoint(
         metricsForAnchor,
         mtextData,
-        justificationBox
+        justificationBox,
+        layoutHeight
       )
     } else {
       anchorPoint = this.calculateAnchorPoint(
@@ -1070,7 +1071,14 @@ export class MText extends THREE.Object3D {
     // (AcDbText/AcDbAttribute) stays safe: `processAlignment` falls back to
     // left when `maxLineWidth` is non-finite, avoiding `Infinity - size.x`.
     let horizontalAlignment = MTextParagraphAlignment.LEFT
-    if (mtextData.attachmentPoint) {
+    // TEXT justification is applied later against the pen-origin box.
+    // Mapping Center/Right attachments onto paragraph alignment would
+    // shift width-0 editor layouts first, then `calculateTextAnchorPoint`
+    // would shift them again.
+    if (
+      mtextData.attachmentPoint &&
+      !this.usesAutoCadTextJustification(mtextData)
+    ) {
       // Left column: TopLeft, MiddleLeft, BottomLeft, BaselineLeft
       if (
         [
@@ -1086,8 +1094,7 @@ export class MText extends THREE.Object3D {
           MTextAttachmentPoint.TopCenter,
           MTextAttachmentPoint.MiddleCenter,
           MTextAttachmentPoint.BottomCenter,
-          MTextAttachmentPoint.BaselineCenter,
-          MTextAttachmentPoint.BaselineMid
+          MTextAttachmentPoint.BaselineCenter
         ].includes(mtextData.attachmentPoint)
       ) {
         horizontalAlignment = MTextParagraphAlignment.CENTER
@@ -1117,8 +1124,7 @@ export class MText extends THREE.Object3D {
         [
           MTextAttachmentPoint.MiddleLeft,
           MTextAttachmentPoint.MiddleCenter,
-          MTextAttachmentPoint.MiddleRight,
-          MTextAttachmentPoint.BaselineMid
+          MTextAttachmentPoint.MiddleRight
         ].includes(mtextData.attachmentPoint)
       ) {
         verticalAlignment = MTextLineAlignment.MIDDLE
@@ -1360,6 +1366,8 @@ export class MText extends THREE.Object3D {
       own &&
       Number.isFinite(own.minX) &&
       Number.isFinite(own.maxX) &&
+      Number.isFinite(own.minY) &&
+      Number.isFinite(own.maxY) &&
       own.maxX >= own.minX
     ) {
       return own
@@ -1376,6 +1384,8 @@ export class MText extends THREE.Object3D {
         box &&
         Number.isFinite(box.minX) &&
         Number.isFinite(box.maxX) &&
+        Number.isFinite(box.minY) &&
+        Number.isFinite(box.maxY) &&
         box.maxX >= box.minX
       ) {
         found = box
@@ -1388,20 +1398,23 @@ export class MText extends THREE.Object3D {
    * AutoCAD TEXT justification against the unslanted box.
    *
    * Horizontal: Left keeps the pen origin, Center/Middle/MC share the box
-   * midpoint, Right uses the box right edge. Vertical: Baseline stays on
-   * the baseline, Bottom sits on the font descent, MC/ML/MR use half the
-   * text height, Top uses the text height, and Middle (`BaselineMid`) uses
-   * the box midpoint including descenders.
+   * midpoint, Right uses the box right edge. Vertical offsets are relative
+   * to the laid-out baseline so LEFT_TO_RIGHT and BOTTOM_TO_TOP agree:
+   * Baseline stays on the baseline, Bottom sits on the font descent,
+   * MC/ML/MR use half the text height, Top uses the text height, and
+   * Middle (`BaselineMid`) uses the box midpoint including descenders.
    */
   private calculateTextAnchorPoint(
     metrics: AnchorMetrics,
     mtextData: MTextData,
     justificationBox:
       | { minX: number; minY: number; maxX: number; maxY: number }
-      | undefined
+      | undefined,
+    layoutHeight: number
   ): Point2d {
     const attachment = mtextData.attachmentPoint
-    const height = mtextData.height || 0
+    const height =
+      mtextData.height || this._style?.fixedTextHeight || layoutHeight || 0
     const fontName = this._style?.font
       ? (this._fontManager.findAndReplaceFont?.(this._style.font, {
           hasBigFont: !!this._style.bigFont?.trim()
@@ -1451,21 +1464,25 @@ export class MText extends THREE.Object3D {
         break
     }
 
+    // Layout baseline is flow-dependent: BOTTOM_TO_TOP starts at y=0,
+    // LEFT_TO_RIGHT starts at y=-height. Top / MC / Bottom are defined
+    // relative to that baseline, matching AutoCAD TEXT.
+    const baselineY = metrics.baselineY
     switch (attachment) {
       case MTextAttachmentPoint.TopLeft:
       case MTextAttachmentPoint.TopCenter:
       case MTextAttachmentPoint.TopRight:
-        anchorY = -height
+        anchorY = -(baselineY + height)
         break
       case MTextAttachmentPoint.MiddleLeft:
       case MTextAttachmentPoint.MiddleCenter:
       case MTextAttachmentPoint.MiddleRight:
-        anchorY = -height / 2
+        anchorY = -(baselineY + height / 2)
         break
       case MTextAttachmentPoint.BottomLeft:
       case MTextAttachmentPoint.BottomCenter:
       case MTextAttachmentPoint.BottomRight:
-        anchorY = descent
+        anchorY = -baselineY + descent
         break
       case MTextAttachmentPoint.BaselineMid:
         anchorY = -centerY
@@ -1474,7 +1491,7 @@ export class MText extends THREE.Object3D {
       case MTextAttachmentPoint.BaselineCenter:
       case MTextAttachmentPoint.BaselineRight:
       default:
-        anchorY = -metrics.baselineY
+        anchorY = -baselineY
         break
     }
 
@@ -1524,9 +1541,6 @@ export class MText extends THREE.Object3D {
         anchorX = -metrics.minX
         anchorY = -centerY
         break
-      // ObjectARX kBaseMid: TEXT 72=4 anchors on the ink centre; the ink
-      // X bounds are substituted in `anchorLayout`, so the same centre
-      // formula applies here.
       case MTextAttachmentPoint.MiddleCenter:
         anchorX = -centerX
         anchorY = -centerY

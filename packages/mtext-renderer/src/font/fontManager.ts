@@ -1311,7 +1311,10 @@ export class FontManager {
       return { ascent: size > 0 ? size : 0, descent: 0 }
     }
     if (font instanceof ShxFont) {
-      const metrics = font.getFontMetrics(size)
+      // Glyphs are requested at `size * scaleFactor` so cap height matches
+      // AutoCAD TEXT height. Metrics must use that same drawn size.
+      const drawnSize = size * (font.getScaleFactor() || 1)
+      const metrics = font.getFontMetrics(drawnSize)
       return {
         ascent: metrics.capHeight,
         descent: metrics.descenderHeight
